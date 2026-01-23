@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260124093000";
+const BUILD_ID = "mcb-build-20260124094500";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -6194,6 +6194,13 @@ function isAlive(x){ return x && !x.deletedAt; }
 function aliveArr(arr){ return (arr||[]).filter(isAlive); }
 
 function alive(arr){ return (arr||[]).filter(isAlive); }
+
+function projectsActive(){
+  // Active = not deleted. Sorted A→Z for selects.
+  return aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+}
+
+
 
 
 /* ===== PHASE1_PHOTOS_CHECKBOX ===== */
