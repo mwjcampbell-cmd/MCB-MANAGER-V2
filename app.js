@@ -3488,8 +3488,14 @@ function renderDiary(app, params){
     const dsel = aliveArr(state.diary).find(d=>String(d.id)===String(selectedId));
     if(dsel){
       state.uiSelections.diary = state.uiSelections.diary || {};
-      updateDiaryDetailPanel(dsel, projectId);
-      bindDiaryDetail(dsel, projectId);
+      const hasPane = !!document.getElementById("diaryDetailBody");
+      if(hasPane){
+        updateDiaryDetailPanel(dsel, projectId);
+        // Pane binding is handled by bindDiaryDetailPane inside updateDiaryDetailPanel()
+      } else {
+        app.innerHTML = renderDiaryDetail(dsel);
+        bindDiaryDetail(dsel, projectId);
+      }
       return;
     } else {
       state.uiSelections.diary = state.uiSelections.diary || {};
