@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260122223209";
+const BUILD_ID = "mcb-build-20260123084917";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -1157,6 +1157,19 @@ function applyStateMigrations(){
     if(!Array.isArray(state.leads)) state.leads = [];
   }catch(e){}
 
+
+  // Diary field alignment (older builds used summary; UI expects notes/weather/crew)
+  try{
+    state.diary = (state.diary||[]).map(d=>{
+      if(!d || typeof d !== "object") return d;
+      const nd = { ...d };
+      if((nd.notes === undefined || nd.notes === null || nd.notes === "") && nd.summary) nd.notes = nd.summary;
+      if((nd.summary === undefined || nd.summary === null || nd.summary === "") && nd.notes) nd.summary = nd.notes;
+      if(nd.weather === undefined || nd.weather === null) nd.weather = "";
+      if(nd.crew === undefined || nd.crew === null) nd.crew = "";
+      return nd;
+    });
+  }catch(e){}
   // H&S defaults
   state.hsProfiles = state.hsProfiles || [];
   state.hsInductions = state.hsInductions || [];
@@ -3597,12 +3610,11 @@ function renderDiaryDetail(d){
         </div>
 
         <div class="fwSection">
-          <div class="fwSectionTitle">Summary</div>
+          <div class="fwSectionTitle">Details</div>
           <div class="fwKV">
             ${kv("Weather", d.weather || "—")}
             ${kv("Crew", d.crew || "—")}
-            ${kv("Notes", d.notes || "—")}
-            ${kv("Variations", d.variations || "—")}
+            ${kv("Notes", (d.notes || d.summary) || "—")}
           </div>
         </div>
       </div>
@@ -3628,11 +3640,14 @@ function bindDiaryDetail(d, projectId){
 
 function openDiaryForm(seed={}){
   const isEdit = !!seed.id;
-  const d = isEdit ? seed : {
+  const d = isEdit ? ({...seed}) : {
     id: uid(),
     projectId: seed.projectId || (state.projects[0]?.id || ""),
     date: new Date().toISOString().slice(0,10),
     summary: "",
+    notes: "",
+    weather: "",
+    crew: "",
     hours: "",
     billable: true,
     category: "Labour",
@@ -3643,6 +3658,12 @@ function openDiaryForm(seed={}){
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
+
+  // Align fields for older entries / different builds
+  if(d.notes == null || d.notes === "") d.notes = (d.summary || "");
+  if(d.summary == null || d.summary === "") d.summary = (d.notes || "");
+  if(d.weather == null) d.weather = "";
+  if(d.crew == null) d.crew = "";
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   showModal(`
     <div class="row space">
@@ -3680,8 +3701,18 @@ function openDiaryForm(seed={}){
     </div>
     <label>Rate (NZD/hr or item cost) — optional</label>
     <input id="d_rate" class="input" type="number" step="0.01" value="${escapeHtml(d.rate||"")}" placeholder="Leave blank to use default labour rate in Settings" />
-    <label>Summary / notes</label>
-    <textarea id="d_sum" class="input" placeholder="What was done today?">${escapeHtml(d.summary||"")}</textarea>
+    <div class="grid two">
+      <div>
+        <label>Weather</label>
+        <input id="d_weather" class="input" type="text" value="${escapeHtml(d.weather||"")}" placeholder="e.g., Fine / Showers / Windy" />
+      </div>
+      <div>
+        <label>Crew</label>
+        <input id="d_crew" class="input" type="text" value="${escapeHtml(d.crew||"")}" placeholder="e.g., Matt + 2, or subcontractors" />
+      </div>
+    </div>
+    <label>Notes</label>
+    <textarea id="d_notes" class="input" placeholder="What was done today?">${escapeHtml((d.notes||d.summary||""))}</textarea>
     <label class="checkboxRow">
       <input id="d_photosTaken" class="input" type="checkbox" ${((d.photosJson&&String(d.photosJson).trim()) || (d.photos&&d.photos.length)) ? "checked" : ""} />
       Photos taken
@@ -3708,7 +3739,10 @@ d.projectId = $("#d_project").value;
     d.category = $("#d_cat").value;
     d.billable = $("#d_bill").value === "true";
     d.rate = $("#d_rate").value;
-    d.summary = $("#d_sum").value.trim();
+    d.weather = $("#d_weather").value.trim();
+    d.crew = $("#d_crew").value.trim();
+    d.notes = $("#d_notes").value.trim();
+    d.summary = d.notes;
 d.updatedAt = new Date().toISOString();
     if(!d.projectId) alert("Project required.");
     if(!d.date) alert("Date required.");
@@ -6477,7 +6511,6 @@ function renderDiaryDetailPane(d){
   const hours = (d.hours || d.totalHours || d.hoursWorked || "");
   const workType = d.workType || d.activity || d.trade || "";
   const crew = d.crew || d.workers || d.subbies || d.people || "";
-  const variation = d.variationText || d.variation || "";
   const weather = d.weather || "";
   const created = d.createdAt ? dateFmt(String(d.createdAt).slice(0,10)) : "";
   const updated = d.updatedAt ? dateFmt(String(d.updatedAt).slice(0,10)) : "";
@@ -6486,9 +6519,8 @@ function renderDiaryDetailPane(d){
     ["Date", date],
     ["Hours", hours!=="" ? String(hours) : ""],
     ["Work type", workType],
-    ["Crew / Subbies", crew],
+    ["Crew", crew],
     ["Weather", weather],
-    ["Variation", variation],
     ["Photos taken", photosTaken ? "Yes" : "No"],
     ["Created", created],
     ["Updated", updated]
