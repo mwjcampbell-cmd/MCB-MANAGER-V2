@@ -7247,6 +7247,57 @@ function bindEquipModal(id){
   }
 }
 
+function equipmentLocationModal(e){
+  const existing = e || {};
+  return `
+  <div class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title">Update location</div>
+        <button class="btn btn-ghost" id="closeModalBtn">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted" style="margin-bottom:10px;">${escapeHtml(existing.name||"Equipment")}</div>
+
+        <label class="label">Assigned site</label>
+        <select id="equipLocProject" class="input">
+          <option value="">— Not assigned —</option>
+          ${projectsActive().map(p=>`<option value="${p.id}" ${p.id===existing.projectId?"selected":""}>${escapeHtml(p.name||"")}</option>`).join("")}
+        </select>
+
+        <label class="label" style="margin-top:12px;">Location note</label>
+        <input id="equipLocTextIn" class="input" placeholder="e.g. Site container, Van, Garage" value="${escapeAttr(existing.locationText||"")}" />
+
+        <div class="divider" style="margin:14px 0;"></div>
+        <button class="btn btn-primary" id="saveEquipLocBtn">Save location</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function bindEquipLocationModal(id){
+  const c = document.getElementById("closeModalBtn");
+  if(c) c.onclick = ()=>closeModal();
+
+  const existing = id ? equipmentById(id) : null;
+  const btn = document.getElementById("saveEquipLocBtn");
+  if(btn){
+    btn.onclick = ()=>{
+      if(!existing){ alert("Equipment not found."); return; }
+      const e = {...existing};
+      e.projectId = document.getElementById("equipLocProject").value || "";
+      e.locationText = (document.getElementById("equipLocTextIn").value||"").trim();
+      upsertEquipment(e, { locationOnly:true });
+      closeModal();
+      requestRender();
+    };
+  }
+}
+
+// Helper used by modal
+function escapeAttr(s){ return escapeHtml(String(s||"")).replace(/"/g,"&quot;"); }
+
+
 
 
 document.addEventListener("click",(ev)=>{
