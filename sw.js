@@ -1,4 +1,4 @@
-const CACHE="mcb-cache-fieldwire-syntaxfix-20260121094810";
+const CACHE="mcb-cache-v15-20260122232949";
 const ASSETS = [
   "./",
   "./index.html",

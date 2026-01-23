@@ -1,17 +1,15 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#0b0f14">
-  <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" href="./icon-192.png">
-  <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=20260121093255">
-  <title>MCB Site Manager</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>MCB Site Manager – Fieldwire UI</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <meta name="theme-color" content="#0f1115" />
+  <link rel="icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./styles.css?v=20260122213612">
 </head>
 <body>
-
   <header>
     <div class="hwrap">
       <div class="brand" role="button" tabindex="0" id="homeBtn">
@@ -29,17 +27,33 @@
 </div>
 </div>
 <main id="app"></main>
+  <!-- Floating menu button -->
+  <button class="fab noPrint" id="navFab" type="button" aria-label="Menu" title="Menu">
+    <span class="fabIcon">≡</span>
+  </button>
 
-
-  <div class="footerbar noPrint">
-    <div class="nav">
-      <button class="btn" data-nav="projects">Projects</button>
-      <button class="btn" data-nav="tasks">Tasks</button>
-      <button class="btn" data-nav="diary">Diary</button>
-      <button class="btn" data-nav="reports">Reports</button>
-      <button class="btn" data-nav="settings">Settings</button>
+  <!-- Navigation menu -->
+  <div class="menuback noPrint" id="navMenuBack" aria-hidden="true">
+    <div class="menupanel" role="dialog" aria-modal="true" aria-label="Navigation menu">
+      <div class="menuhead">
+        <div class="menutitle">Menu</div>
+        <button class="btn small" id="navMenuClose" type="button">Close</button>
+      </div>
+      <div class="menugrid" id="navMenuGrid">
+        <button class="menuitem" type="button" data-nav="pipeline">Pipeline</button>
+        <button class="menuitem" type="button" data-nav="projects">Projects</button>
+        <button class="menuitem" type="button" data-nav="tasks">Tasks</button>
+        <button class="menuitem" type="button" data-nav="diary">Diary</button>
+        <button class="menuitem" type="button" data-nav="reports">Reports</button>
+        <button class="menuitem" type="button" data-nav="hs">H&amp;S</button>
+        <button class="menuitem" type="button" data-nav="equipment">Equipment</button>
+        <button class="menuitem" type="button" data-nav="fleet">Fleet</button>
+        <button class="menuitem" type="button" data-nav="settings">Settings</button>
+      </div>
+      <div class="menusub">Tap anywhere outside to close.</div>
     </div>
   </div>
+</div>
 
   <div class="modalback" id="modalBack">
     <div class="modal" id="modal"></div>
@@ -47,7 +61,22 @@
 
   <input type="file" id="importFile" accept="application/json" style="display:none" />
 
-  
+  <script>
+(function(){
+  const box = document.createElement('div');
+  box.id = 'fatalErrorBox';
+  box.style.cssText = 'position:fixed;inset:auto 12px 12px 12px;z-index:99999;background:#111;color:#fff;border:1px solid #444;border-radius:12px;padding:10px 12px;font:12px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial;display:none;white-space:pre-wrap;';
+  document.addEventListener('DOMContentLoaded',()=>document.body.appendChild(box));
+  function show(msg){
+    box.textContent = 'APP ERROR:\n' + msg + '\n\nTip: add ?nosw=1 to URL, then hard refresh.';
+    box.style.display = 'block';
+  }
+  window.addEventListener('error', (e)=>{ show(e.message + (e.filename?('\n'+e.filename+':'+e.lineno):'')); });
+  window.addEventListener('unhandledrejection', (e)=>{ show(String(e.reason||e)); });
+})();
+</script>
+
+  <script src="./app.js?v=20260122232949"></script>
 
 
 
@@ -78,7 +107,8 @@ document.addEventListener("click",()=>{
 })();
 </script>
 
-  <script src="./app.js?v=20260121093255"></script>
-
 </body>
+
+
+
 </html>

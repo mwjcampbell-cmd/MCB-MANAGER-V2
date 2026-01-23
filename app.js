@@ -1,4 +1,402 @@
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
+
+
+const BUILD_ID = "mcb-build-20260122223209";
+
+try{
+  const prev = localStorage.getItem("mcb_build_id") || "";
+  if(prev !== BUILD_ID){
+    localStorage.setItem("mcb_build_id", BUILD_ID);
+    localStorage.setItem("mcb_app_last_update", new Date().toISOString());
+  }
+}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+
+function isProgrammeTaskRemoved(t){
+  return !!(t && (t.removed === true || t.disabled === true || t.deletedAt || t.removedAt));
+}
+function markProgrammeTaskRemoved(task, removed){
+  const now = new Date().toISOString();
+  if(removed){
+    task.removed = true;
+    task.removedAt = now;
+  }else{
+    delete task.removed;
+    delete task.removedAt;
+    task.removed = false;
+  }
+  return task;
+}
+
+
+
+const PRECON_REQUIRED_KEYS = ["scope_confirmed_written", "plans_received_current", "consent_required", "hs_hazards_created", "long_leads_identified", "programme_draft_created"];
+function leadIsConverted(lead){
+  const s = String((lead && (lead.status||lead.stage||""))).toLowerCase();
+  return !!(lead && (lead.convertedAt || lead.converted || lead.isConverted)) || s.includes("convert");
+}
+function preconGateInfo(lead){
+  const list = preconChecklistFromLead(lead);
+  const map = new Map();
+  (list||[]).forEach(it=>map.set(it.key, it));
+  const missing = [];
+  PRECON_REQUIRED_KEYS.forEach(k=>{
+    const it = map.get(k);
+    if(!it || !it.done) missing.push(it ? it.label : k);
+  });
+  const ok = missing.length === 0;
+  return {ok, missing, list};
+}
+
+
+
+const PRECON_TEMPLATES = {
+  "standard_nz": { name: "Standard NZ Residential", add: [] },
+  "new_build": { name: "New Build", add: [{key:"survey_setout",label:"Survey / set-out confirmed (if required)",done:false},{key:"geotech",label:"Geotech / bearing info confirmed (if applicable)",done:false},{key:"bracing_strategy",label:"Bracing strategy confirmed",done:false},{key:"roofing_package",label:"Roofing package confirmed",done:false},{key:"cladding_package",label:"Cladding system confirmed",done:false},{key:"drainage_design",label:"Drainage design / as-builts planned",done:false},{key:"air_tightness",label:"Air/insulation plan confirmed (wrap, cavity, R-values)",done:false}] },
+  "renovation": { name: "Renovation / Alteration", add: [{key:"asbestos_check",label:"Asbestos risk considered / testing plan (if applicable)",done:false},{key:"temporary_weatherproofing",label:"Temporary weatherproofing plan",done:false},{key:"existing_services_isolation",label:"Existing services isolation plan (water/power/gas)",done:false},{key:"temporary_support",label:"Temporary propping / support plan (if required)",done:false},{key:"staging_access",label:"Staging & access plan (clients living in?)",done:false}] },
+  "extension": { name: "Extension / Addition", add: [{key:"tie_in_details",label:"Tie-in details confirmed (existing-to-new junctions)",done:false},{key:"weathertightness_junctions",label:"Weathertightness junctions reviewed",done:false},{key:"existing_foundations_checked",label:"Existing foundations assessed (if applicable)",done:false},{key:"temporary_weatherproofing",label:"Temporary weatherproofing plan",done:false}] },
+  "bathroom": { name: "Bathroom / Wet Area", add: [{key:"waterproofing_system",label:"Waterproofing system & applicator confirmed",done:false},{key:"wet_area_inspections",label:"Wet-area inspection hold points set (pre/post waterproof)",done:false},{key:"tile_selection_confirmed",label:"Tiles/linings selections confirmed",done:false},{key:"plumbing_layout_confirmed",label:"Plumbing layout confirmed",done:false},{key:"ventilation_plan",label:"Ventilation plan confirmed (fans/ducting)",done:false}] },
+  "deck": { name: "Deck / External", add: [{key:"deck_h4_h5",label:"H4/H5 timber requirements confirmed",done:false},{key:"ledger_flashing",label:"Ledger/flashing detailing confirmed",done:false},{key:"handrail_compliance",label:"Handrail/balustrade compliance confirmed (height/gaps)",done:false},{key:"pile_bearer_layout",label:"Pile/bearer/joist layout confirmed",done:false}] },
+  "re_roof": { name: "Re-roof / Roofing", add: [{key:"scaffold_plan",label:"Scaffold / edge protection plan",done:false},{key:"roof_underlay_spec",label:"Underlay/flashings spec confirmed",done:false},{key:"spouting_plan",label:"Spouting/downpipe plan confirmed",done:false},{key:"weathertightness_details",label:"Weathertightness details reviewed (penetrations/valleys)",done:false}] }
+};
+
+function getLeadJobTypeKey(lead){
+  const raw = (lead && (lead.jobType || lead.workType || lead.type || lead.tradeType || "")) || "";
+  const t = String(raw).toLowerCase();
+  if(t.includes("new")) return "new_build";
+  if(t.includes("reno") || t.includes("alter")) return "renovation";
+  if(t.includes("exten") || t.includes("addition")) return "extension";
+  if(t.includes("bath")) return "bathroom";
+  if(t.includes("deck")) return "deck";
+  if(t.includes("roof")) return "re_roof";
+  return "standard_nz";
+}
+
+function applyPreconTemplateToLead(lead, templateKey){
+  const base = defaultPreconChecklist();
+  const tpl = PRECON_TEMPLATES[templateKey] || PRECON_TEMPLATES.standard_nz;
+  // add items at end, avoiding duplicates by key
+  const existingKeys = new Set(base.map(i=>i.key));
+  const add = Array.isArray(tpl.add) ? tpl.add : [];
+  add.forEach(it=>{ if(!existingKeys.has(it.key)) base.push(it); });
+  lead.preconTemplateKey = templateKey;
+  lead.preconChecklistJson = JSON.stringify(base);
+  if(typeof saveLead==='function'){ saveLead(lead); } else if(typeof updateLead==='function'){ updateLead(lead); }
+  return base;
+}
+
+
+
+function setLeadTab2(tab){
+  const btnO = document.getElementById("tabLeadOverview");
+  const btnP = document.getElementById("tabLeadPrecon");
+  const ov = document.getElementById("leadOverview");
+  const pc = document.getElementById("preconCard");
+  if(!ov || !pc) return;
+  const isPre = tab === "precon";
+  ov.style.display = isPre ? "none" : "";
+  pc.style.display = isPre ? "" : "none";
+  if(btnO) btnO.classList.toggle("active", !isPre);
+  if(btnP) btnP.classList.toggle("active", isPre);
+  window.__mcbLeadTab = tab;
+}
+
+// Delegated click for lead tabs
+document.addEventListener("click", (ev)=>{
+  const b = ev.target && ev.target.closest ? ev.target.closest("#tabLeadOverview,#tabLeadPrecon") : null;
+  if(!b) return;
+  ev.preventDefault();
+  if(b.id === "tabLeadOverview") setLeadTab2("overview");
+  if(b.id === "tabLeadPrecon") setLeadTab2("precon");
+});
+
+
+
+function setLeadTab(tab){
+  try{
+    const btnO = document.getElementById("leadTabOverview");
+    const btnP = document.getElementById("leadTabPrecon");
+    const ov = document.getElementById("leadOverview");
+    const pc = document.getElementById("preconCard");
+    if(!ov || !pc) return;
+    const isPre = tab === "precon";
+    ov.style.display = isPre ? "none" : "";
+    pc.style.display = isPre ? "" : "none";
+    if(btnO) btnO.classList.toggle("active", !isPre);
+    if(btnP) btnP.classList.toggle("active", isPre);
+    // remember last tab for this session
+    window.__mcbLeadTab = tab;
+  }catch(e){ console.warn(e); }
+}
+
+// Delegated tab handling (survives re-renders)
+document.addEventListener("click", (ev)=>{
+  const t = ev.target && (ev.target.closest ? ev.target.closest("#leadTabOverview,#leadTabPrecon") : null);
+  if(!t) return;
+  ev.preventDefault();
+  if(t.id === "leadTabOverview") setLeadTab("overview");
+  if(t.id === "leadTabPrecon") setLeadTab("precon");
+});
+
+
+
+function defaultPreconChecklist(){
+  return [
+    { key:"client_details_confirmed", label:"Client details confirmed (names/phone/email)", done:false },
+    { key:"site_address_confirmed", label:"Site address confirmed (legal + physical)", done:false },
+    { key:"scope_confirmed_written", label:"Scope confirmed (written)", done:false },
+    { key:"exclusions_confirmed", label:"Exclusions / assumptions confirmed", done:false },
+    { key:"existing_conditions_documented", label:"Existing conditions documented (photos taken)", done:false },
+    { key:"access_restrictions", label:"Access / working hours restrictions confirmed", done:false },
+    { key:"neighbours_partywall", label:"Neighbours / party wall considerations noted (if applicable)", done:false },
+    { key:"plans_received_current", label:"Current plans/drawings received (latest revision)", done:false },
+    { key:"specs_received", label:"Specifications received (or created)", done:false },
+    { key:"structural_design_complete", label:"Structural design complete (if applicable)", done:false },
+    { key:"producer_statements_list", label:"Producer statements list created (PS1/PS3/PS4 as applicable)", done:false },
+    { key:"variations_process_agreed", label:"Variations / changes process agreed", done:false },
+    { key:"consent_required", label:"Building consent required?", done:false, kind:"choice", value:"Unknown", choices:["Unknown","Yes","No"] },
+    { key:"consent_lodged", label:"If required: consent lodged", done:false },
+    { key:"consent_approved", label:"If required: consent approved / conditions reviewed", done:false },
+    { key:"approved_docs_recorded", label:"Approved docs recorded (stamped set / conditions)", done:false },
+    { key:"inspection_plan_selected", label:"Inspection plan selected (CCC tracker set)", done:false },
+    { key:"critical_hold_points", label:"Critical tolerances / hold points noted", done:false },
+    { key:"site_measure_verified", label:"Site measure verified", done:false },
+    { key:"boundary_levels_confirmed", label:"Boundary/levels confirmed (as required)", done:false },
+    { key:"services_located", label:"Underground services located (water/power/gas/stormwater)", done:false },
+    { key:"temp_power_plan", label:"Temporary power plan confirmed", done:false },
+    { key:"welfare_toilet", label:"Toilet / welfare arranged (if required)", done:false },
+    { key:"waste_plan", label:"Rubbish / waste plan arranged (skip/bin)", done:false },
+    { key:"storage_security", label:"Storage / security plan for materials & tools", done:false },
+    { key:"hs_hazards_created", label:"Site-specific hazards identified (initial hazards list created)", done:false },
+    { key:"emergency_plan", label:"Emergency plan confirmed (address / nearest hospital)", done:false },
+    { key:"first_aid_ready", label:"First aid kit available / first aiders noted", done:false },
+    { key:"ppe_requirements", label:"PPE requirements set", done:false },
+    { key:"toolbox_schedule", label:"Toolbox meeting schedule set", done:false },
+    { key:"induction_requirements", label:"Induction requirements set for subbies/visitors", done:false },
+    { key:"public_protection", label:"Public protection plan (fencing/signage) if required", done:false },
+    { key:"long_leads_identified", label:"Long-lead items identified", done:false },
+    { key:"long_leads_ordered", label:"Long-lead items ordered / lead times confirmed", done:false },
+    { key:"suppliers_confirmed", label:"Key suppliers confirmed", done:false },
+    { key:"selections_confirmed", label:"Product selections confirmed (fixtures/finishes etc.)", done:false },
+    { key:"delivery_access_confirmed", label:"Delivery location/access confirmed", done:false },
+    { key:"required_trades_confirmed", label:"Required trades list confirmed", done:false },
+    { key:"subbies_availability", label:"Subbies availability confirmed (rough dates)", done:false },
+    { key:"lbp_checked", label:"LBP requirements checked (restricted work if applicable)", done:false },
+    { key:"subbie_docs_requested", label:"Insurance / documentation requested from subbies (if needed)", done:false },
+    { key:"programme_draft_created", label:"Draft programme created (key milestones)", done:false },
+    { key:"client_comms_cadence", label:"Client communication cadence agreed (weekly update etc.)", done:false },
+    { key:"site_meeting_schedule", label:"Site meeting schedule set", done:false },
+    { key:"client_decision_deadlines", label:"Client decision deadlines created (selections by dates)", done:false },
+    { key:"contract_status", label:"Contract status confirmed", done:false },
+    { key:"payment_schedule", label:"Deposit/payment schedule confirmed", done:false },
+    { key:"budget_allowances", label:"Budget allowances confirmed", done:false },
+    { key:"time_tracking_method", label:"Time tracking method confirmed (Hnry export)", done:false }
+  ];
+}
+
+function parseJsonSafe(v, fallback){
+  try{
+    if(v === null || v === undefined || v === "") return fallback;
+    if(typeof v === "object") return v;
+    return JSON.parse(v);
+  }catch(e){
+    return fallback;
+  }
+}
+
+function preconChecklistFromLead(lead){
+  const raw = lead && (lead.preconChecklistJson || lead.preconChecklist || lead.preconChecklistJSON);
+  const parsed = parseJsonSafe(raw, null);
+  if(Array.isArray(parsed) && parsed.length) return parsed;
+  return defaultPreconChecklist();
+}
+
+function preconProgress(list){
+  if(!Array.isArray(list) || !list.length) return {done:0,total:0,pct:0};
+  const total = list.length;
+  const done = list.filter(i=>!!i.done).length;
+  const pct = total ? Math.round((done/total)*100) : 0;
+  return {done,total,pct};
+}
+
+
+
+function photosTakenFromJson(v){
+  try{
+    if(!v) return false;
+    if(typeof v === "boolean") return v;
+    if(typeof v === "string"){
+      if(v === "true" || v === "1") return true;
+      if(v === "false" || v === "0") return false;
+      const parsed = JSON.parse(v);
+      if(Array.isArray(parsed)) return parsed.length > 0;
+      if(typeof parsed === "object") return Object.keys(parsed).length > 0;
+    }
+    if(Array.isArray(v)) return v.length > 0;
+    if(typeof v === "object") return Object.keys(v).length > 0;
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+  return false;
+}
+
+
+
+function escapeAttr(v){
+  if(v === null || v === undefined) return "";
+  return String(v)
+    .replace(/&/g,"&amp;")
+    .replace(/</g,"&lt;")
+    .replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;")
+    .replace(/'/g,"&#39;");
+}
+
+const INSPECTION_TYPES_NZ = ["Pre-slab / Pre-pour (foundations)", "Set-out / Pre-foundation check", "Under-slab plumbing inspection", "Under-slab drainage inspection", "Foundation / footings inspection", "Blockwork / retaining wall inspection", "Slab pour observation", "Pre-wrap / Building wrap inspection", "Pre-cladding / cavity battens", "Pre-line (framing / bracing / fixings)", "Hold-downs / fixings / bracing check", "Mid-build framing check", "Pre-roof / roof framing", "Roofing / roof cladding inspection", "Pre-joinery / openings check", "Joinery installation inspection", "Pre-lining services (electrical/plumbing/HVAC)", "Insulation inspection", "Wet area waterproofing inspection", "Pre-tile inspection", "Smoke alarm / fire safety check", "Stairs / balustrade / barrier inspection", "Deck / balcony / handrail inspection", "Final inspection (CCC / code compliance)", "CCC documentation review", "Electrical (CoC) check", "Plumbing (PS3 / as-built) check", "Gasfitting check", "Drainage sign-off", "Other"];
+// CCC planning order (NZ residential - common sequence)
+const CCC_INSPECTION_ORDER = [
+  "Pre-slab / Pre-pour (foundations)",
+  "Foundation steel inspection",
+  "Drainage inspection (under-slab / pre-cover)",
+  "Underfloor / subfloor framing inspection",
+  "Bracing inspection",
+  "Framing / pre-line inspection",
+  "Plumbing inspection (pre-line)",
+  "Electrical inspection (pre-line)",
+  "Insulation inspection",
+  "Pre-lining inspection",
+  "Building wrap / cladding cavity inspection",
+  "Cladding inspection",
+  "Waterproofing inspection (wet areas)",
+  "Membrane / deck waterproofing inspection",
+  "Final plumbing inspection",
+  "Final electrical inspection",
+  "Fireplace / solid fuel heater inspection",
+  "Final building inspection / CCC final"
+];
+function cccSortTypes(types){
+  const idx = new Map(CCC_INSPECTION_ORDER.map((t,i)=>[t,i]));
+  return (types||[]).slice().sort((a,b)=>{
+    const ia = idx.has(a) ? idx.get(a) : 9999;
+    const ib = idx.has(b) ? idx.get(b) : 9999;
+    if(ia!==ib) return ia-ib;
+    return String(a).localeCompare(String(b));
+  });
+}
+function patchProject(projectId, patch){
+  const now = new Date().toISOString();
+  state.projects = (state.projects||[]).map(p=>{
+    if(String(p.id)!==String(projectId)) return p;
+    return { ...p, ...patch, updatedAt: now };
+  });
+  saveState(state);
+}
+
+
+
+
+// ===== AUTO UPDATE (Option 1) =====
+// BUILD V15_POPUP_MENU 20260122232949
+function showUpdateBanner(onReload){
+  // Small non-intrusive banner at top of page
+  let el = document.getElementById("updateBanner");
+  if(!el){
+    el = document.createElement("div");
+    el.id = "updateBanner";
+    el.style.position = "fixed";
+    el.style.left = "12px";
+    el.style.right = "12px";
+    el.style.top = "12px";
+    el.style.zIndex = "99999";
+    el.style.padding = "12px 14px";
+    el.style.borderRadius = "14px";
+    el.style.border = "1px solid rgba(255,255,255,0.16)";
+    el.style.background = "rgba(15,22,32,0.92)";
+    el.style.backdropFilter = "blur(10px)";
+    el.style.webkitBackdropFilter = "blur(10px)";
+    el.style.boxShadow = "0 18px 40px rgba(0,0,0,0.45)";
+    el.innerHTML = `
+      <div style="display:flex;gap:10px;align-items:center;justify-content:space-between">
+        <div>
+          <div style="font-weight:700;letter-spacing:.2px">Update available</div>
+          <div style="opacity:.75;font-size:13px">Reload to use the latest version.</div>
+        </div>
+        <button id="updateReloadBtn" style="min-height:42px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,0.18);background:linear-gradient(135deg, rgba(82,132,255,0.95), rgba(157,92,255,0.92));color:rgba(255,255,255,0.95);font-weight:700">Reload</button>
+      </div>`;
+    document.body.appendChild(el);
+  }
+  const btn = document.getElementById("updateReloadBtn");
+  if(btn) btn.onclick = ()=>{ try{ onReload && onReload(); }finally{ window.location.reload(); } };
+}
+
+(function registerServiceWorkerAutoUpdate(){
+  if(!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("./sw.js").then((reg)=>{
+    reg.addEventListener("updatefound", ()=>{
+      const newWorker = reg.installing;
+      if(!newWorker) return;
+      newWorker.addEventListener("statechange", ()=>{
+        // installed + existing controller means an update is ready
+        if(newWorker.state === "installed" && navigator.serviceWorker.controller){
+          showUpdateBanner();
+        }
+      });
+    });
+  }).catch(()=>{});
+
+  // If the controller changes, reload once (new SW took control)
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", ()=>{
+    if(refreshing) return;
+    refreshing = true;
+    window.location.reload();
+  });
+})();
+// ===== /AUTO UPDATE =====
+
+
+
+async function forceRefreshApp(){
+  try {
+    if('serviceWorker' in navigator){
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    }
+  } catch(e){ console.warn('SW unregister failed', e); }
+
+  try {
+    if(window.caches && caches.keys){
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+  } catch(e){ console.warn('Cache clear failed', e); }
+
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', String(Date.now()));
+    window.location.replace(url.toString());
+  } catch(e) {
+    window.location.reload();
+  }
+}
+
+async function checkForUpdate(){
+  try {
+    if('serviceWorker' in navigator){
+      const reg = await navigator.serviceWorker.getRegistration();
+      if(reg) await reg.update();
+    }
+  } catch(e){ console.warn('SW update failed', e); }
+}
+
+// BUILD V15_POPUP_MENU 20260122232949
 
 // Minimal toast (used by clipboard + sync messages). Safe fallback on iOS/Safari.
 function toast(msg, ms=2200){
@@ -18,23 +416,28 @@ function toast(msg, ms=2200){
     el.style.maxWidth = "92vw";
     el.style.textAlign = "center";
     document.body.appendChild(el);
-    setTimeout(()=>{ try{ el.remove(); }catch(e){} }, ms);
+    setTimeout(()=>{ try{ el.remove(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+ }, ms);
   }catch(e){
     // absolute fallback
     alert(String(msg ?? ""));
   }
 }
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
-// BUILD FIELDWIRE_UI_ALL_LOADFIX_SYNTAXFIX 20260121094810
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
+// BUILD V15_POPUP_MENU 20260122232949
 // PHASE 2 BUILD 20260119055027
 
 /* ===== LOGIN GATE ===== */
@@ -50,11 +453,123 @@ function showApp(){
   const ls=document.getElementById("loginScreen"); if(ls) ls.style.display="none";
   const ap=document.getElementById("app"); if(ap) ap.style.display="block";
   render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
 }
+
+
+function ensureFleetNav(){
+  try{
+    const nav = document.querySelector(".footerbar .nav");
+    if(!nav) return;
+    if(nav.querySelector('[data-nav="fleet"]')) return;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.dataset.nav = "fleet";
+    btn.type = "button";
+    btn.textContent = "Fleet";
+    // insert before Equipment if present, else before Settings
+    const before = nav.querySelector('[data-nav="equipment"]') || nav.querySelector('[data-nav="settings"]') || null;
+    nav.insertBefore(btn, before);
+    btn.addEventListener("click", ()=> navTo("fleet"));
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
+function ensureEquipmentNav(){
+  try{
+    const nav = document.querySelector(".footerbar .nav");
+    if(!nav) return;
+    if(nav.querySelector('[data-nav="equipment"]')) return;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.dataset.nav = "equipment";
+    btn.type = "button";
+    btn.textContent = "Equipment";
+    // insert before Settings
+    const before = nav.querySelector('[data-nav="settings"]') || null;
+    nav.insertBefore(btn, before);
+    btn.addEventListener("click", ()=> navTo("equipment"));
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+function ensurePipelineNav(){
+  try{
+    const nav = document.querySelector(".footerbar .nav");
+    if(!nav) return;
+    if(nav.querySelector('[data-nav="pipeline"]')) return;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.dataset.nav = "pipeline";
+    btn.type = "button";
+    btn.textContent = "Pipeline";
+    // insert before Projects
+    const first = nav.querySelector('[data-nav="projects"]') || nav.firstChild;
+    nav.insertBefore(btn, first);
+    // bind click (same pattern as others)
+    btn.addEventListener("click", ()=> navTo("pipeline"));
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
 document.addEventListener("DOMContentLoaded", ()=>{
+  try{ initTheme(); }catch(e){}
+    
+  try{ initNavMenu(); }catch(e){}
+try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+  try{ initUpdateStamp(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+
+  try{ensurePipelineNav();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+  try{ensureFleetNav();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+  try{ensureEquipmentNav();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
   
   // Auto-bypass login if login UI is not present
-  if(!document.getElementById("loginBtn")){ try{ showApp(); }catch(e){} }
+  if(!document.getElementById("loginBtn")){ try{ showApp(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+ }
 if(isLoggedIn()){
     showApp();
   } else {
@@ -93,8 +608,343 @@ const defaults = () => ({
   variations: [],
   subbies: [],
   deliveries: [],
-  inspections: []
+  leads: [],
+  inspections: [],
+  programmeTasks: [],
+  programmeHistoryStats: []
 });
+
+
+// ===== Programme Engine (Phase 12C.1) =====
+const PROGRAMME_TEMPLATES = {
+  standard_nz: {
+    name: "Standard NZ Residential (Generic)",
+    tasks: [
+      // Pre-start
+      { key:"prestart_admin", name:"Pre-start admin & setup", phase:"Pre-start", trade:"PM", baseDays:2, deps:[] },
+      { key:"site_establish", name:"Site establishment (welfare, fencing, temp power)", phase:"Pre-start", trade:"Builder", baseDays:2, deps:["prestart_admin"] },
+
+      // Foundations
+      { key:"setout", name:"Set-out", phase:"Foundations", trade:"Survey/Builder", baseDays:1, deps:["site_establish"] },
+      { key:"earthworks", name:"Earthworks / excavation", phase:"Foundations", trade:"Earthworks", baseDays:2, deps:["setout"] },
+      { key:"footings_prep", name:"Footings/boxing/rebar prep", phase:"Foundations", trade:"Builder", baseDays:2, deps:["earthworks"] },
+      { key:"foundations_pour", name:"Concrete pour", phase:"Foundations", trade:"Concrete", baseDays:1, deps:["footings_prep"] },
+      { key:"foundations_cure", name:"Cure / wait time buffer", phase:"Foundations", trade:"", baseDays:3, deps:["foundations_pour"], bufferDays:2, weatherSensitive:true },
+      { key:"foundation_insp", name:"Foundation inspection (milestone)", phase:"Foundations", trade:"Council", baseDays:0, deps:["foundations_cure"], isMilestone:true, milestoneType:"inspection" },
+
+      // Framing
+      { key:"floor_framing", name:"Floor framing", phase:"Framing", trade:"Builder", baseDays:2, deps:["foundation_insp"] },
+      { key:"wall_framing", name:"Wall framing", phase:"Framing", trade:"Builder", baseDays:4, deps:["floor_framing"] },
+      { key:"roof_framing", name:"Roof framing", phase:"Framing", trade:"Builder", baseDays:3, deps:["wall_framing"] },
+      { key:"bracing_tiedown", name:"Bracing & tie-downs", phase:"Framing", trade:"Builder", baseDays:2, deps:["roof_framing"] },
+      { key:"framing_insp", name:"Framing inspection (milestone)", phase:"Framing", trade:"Council", baseDays:0, deps:["bracing_tiedown"], isMilestone:true, milestoneType:"inspection" },
+
+      // Envelope
+      { key:"roof_on", name:"Roof on", phase:"Envelope", trade:"Roofer", baseDays:3, deps:["framing_insp"] },
+      { key:"wrap_cavity", name:"Building wrap & cavity battens", phase:"Envelope", trade:"Builder", baseDays:2, deps:["roof_on"] },
+      { key:"windows_doors", name:"Windows & exterior doors", phase:"Envelope", trade:"Joiner", baseDays:2, deps:["wrap_cavity"] },
+      { key:"cladding", name:"Cladding install", phase:"Envelope", trade:"Cladder", baseDays:8, deps:["windows_doors"] },
+      { key:"weathertight", name:"Weathertightness checkpoint", phase:"Envelope", trade:"PM", baseDays:0, deps:["cladding"], isMilestone:true, milestoneType:"milestone" },
+
+      // Rough-in services
+      { key:"plumb_rough", name:"Plumbing rough-in", phase:"Services", trade:"Plumber", baseDays:2, deps:["weathertight"] },
+      { key:"elec_rough", name:"Electrical rough-in", phase:"Services", trade:"Sparky", baseDays:2, deps:["weathertight"] },
+      { key:"hvac_rough", name:"HVAC / ventilation rough-in (if applicable)", phase:"Services", trade:"HVAC", baseDays:1, deps:["weathertight"] },
+      { key:"preline_insp", name:"Pre-line inspection (milestone)", phase:"Services", trade:"Council", baseDays:0, deps:["plumb_rough","elec_rough","hvac_rough"], isMilestone:true, milestoneType:"inspection" },
+
+      // Close-in
+      { key:"insulation", name:"Insulation", phase:"Close-in", trade:"Insulation", baseDays:1, deps:["preline_insp"] },
+      { key:"linings", name:"Gib/linings", phase:"Close-in", trade:"Liner", baseDays:4, deps:["insulation"] },
+      { key:"stopping", name:"Stopping", phase:"Close-in", trade:"Stopper", baseDays:4, deps:["linings"] },
+      { key:"waterproofing", name:"Waterproofing (wet areas)", phase:"Close-in", trade:"Waterproofer", baseDays:1, deps:["stopping"], bufferDays:1 },
+      { key:"paint_first", name:"First coat paint", phase:"Close-in", trade:"Painter", baseDays:2, deps:["waterproofing"] },
+
+      // Fit-off
+      { key:"joinery_install", name:"Joinery install", phase:"Fit-off", trade:"Joiner", baseDays:2, deps:["paint_first"] },
+      { key:"flooring", name:"Flooring", phase:"Fit-off", trade:"Flooring", baseDays:2, deps:["paint_first"] },
+      { key:"plumb_fittoff", name:"Plumbing fit-off", phase:"Fit-off", trade:"Plumber", baseDays:2, deps:["joinery_install","flooring"] },
+      { key:"elec_fittoff", name:"Electrical fit-off", phase:"Fit-off", trade:"Sparky", baseDays:2, deps:["joinery_install","flooring"] },
+      { key:"paint_finish", name:"Final paint", phase:"Fit-off", trade:"Painter", baseDays:3, deps:["plumb_fittoff","elec_fittoff"] },
+
+      // Completion
+      { key:"final_insp", name:"Final inspection (milestone)", phase:"Completion", trade:"Council", baseDays:0, deps:["paint_finish"], isMilestone:true, milestoneType:"inspection" },
+      { key:"snag_defects", name:"Defects / snagging", phase:"Completion", trade:"Builder", baseDays:2, deps:["final_insp"] },
+      { key:"final_clean", name:"Final clean", phase:"Completion", trade:"Cleaner", baseDays:1, deps:["snag_defects"] },
+      { key:"ccc_docs", name:"CCC documentation pack", phase:"Completion", trade:"PM", baseDays:2, deps:["final_clean"] },
+      { key:"handover", name:"Handover", phase:"Completion", trade:"PM", baseDays:0, deps:["ccc_docs"], isMilestone:true, milestoneType:"milestone" }
+    ]
+  },
+
+  new_build: { name:"New Build", inherits:"standard_nz", modifiers:{ baseMultiplier:1.15 } },
+  renovation: { name:"Renovation / Alteration", inherits:"standard_nz", modifiers:{ baseMultiplier:0.7, occupiedBufferDays:3 } },
+  extension: { name:"Extension / Addition", inherits:"standard_nz", modifiers:{ baseMultiplier:0.9 } },
+  bathroom: { name:"Bathroom / Wet Area", inherits:"standard_nz", modifiers:{ baseMultiplier:0.35 } },
+  deck: { name:"Deck / External", inherits:"standard_nz", modifiers:{ baseMultiplier:0.25 } },
+  re_roof: { name:"Re-roof / Roofing", inherits:"standard_nz", modifiers:{ baseMultiplier:0.2 } }
+};
+
+
+function saveProject(p){
+  // upsert into state.projects
+  if(!p || !p.id) return;
+  const list = alive(state.projects).filter(isAlive);
+  const idx = list.findIndex(x=>String(x.id)===String(p.id));
+  if(idx>=0) list[idx]=p; else list.unshift(p);
+  state.projects = list;
+  saveState(state);
+}
+
+function programmeTemplateResolve(key){
+  const t = PROGRAMME_TEMPLATES[key] || PROGRAMME_TEMPLATES.standard_nz;
+  if(t.tasks) return t;
+  const base = programmeTemplateResolve(t.inherits || "standard_nz");
+  const merged = { ...base, ...t, tasks: base.tasks.slice() };
+  return merged;
+}
+
+function programmeTasksForProject(projectId){
+  return aliveArr(state.programmeTasks).filter(x=>String(x.projectId)===String(projectId) && isAlive(x));
+}
+
+
+function saveProgrammeTasksForProject(projectId, tasks){
+  // Replace all programmeTasks for this project with provided list, then persist state
+  const pid = String(projectId);
+  const keep = aliveArr(state.programmeTasks).filter(x=>String(x.projectId)!==pid);
+  const next = keep.concat((tasks||[]).map(t=>{
+    if(!t.projectId) t.projectId = pid;
+    return t;
+  }));
+  state.programmeTasks = next;
+  saveState(state);
+}
+
+
+function parseISODate(s){
+  try{ if(!s) return null; const d=new Date(s); return isNaN(d)?null:d; }catch(e){ return null; }
+}
+function fmtISO(d){
+  const dd = (d instanceof Date)? d : new Date(d);
+  if(isNaN(dd)) return "";
+  const y=dd.getFullYear(); const m=String(dd.getMonth()+1).padStart(2,"0"); const da=String(dd.getDate()).padStart(2,"0");
+  return `${y}-${m}-${da}`;
+}
+function addDays(d, days){
+  const x=new Date(d); x.setDate(x.getDate() + (days||0)); return x;
+}
+
+function topoSortTasks(tasks){
+  const map = new Map(tasks.map(t=>[t.key, t]));
+  const indeg = new Map(tasks.map(t=>[t.key, 0]));
+  tasks.forEach(t=>{
+    (t.deps||[]).forEach(dep=>{
+      if(indeg.has(t.key) && map.has(dep)) indeg.set(t.key, indeg.get(t.key)+1);
+    });
+  });
+  const q = [];
+  indeg.forEach((v,k)=>{ if(v===0) q.push(k); });
+  const out=[];
+  while(q.length){
+    const k=q.shift();
+    out.push(map.get(k));
+    tasks.forEach(t=>{
+      if((t.deps||[]).includes(k) && indeg.has(t.key)){
+        indeg.set(t.key, indeg.get(t.key)-1);
+        if(indeg.get(t.key)===0) q.push(t.key);
+      }
+    });
+  }
+  // if cycles, append remaining
+  const seen=new Set(out.map(t=>t.key));
+  tasks.forEach(t=>{ if(!seen.has(t.key)) out.push(t); });
+  return out;
+}
+
+function computeSchedule(tasks, startDate){
+  const map = new Map(tasks.map(t=>[t.key, t]));
+  const starts = new Map();
+  const ends = new Map();
+  const ordered = topoSortTasks(tasks);
+  ordered.forEach(t=>{
+    const deps = (t.deps||[]).filter(k=>map.has(k));
+    let s = new Date(startDate);
+    if(deps.length){
+      const maxEnd = deps.map(k=>ends.get(k)).filter(Boolean).sort((a,b)=>b-a)[0];
+      if(maxEnd) s = new Date(maxEnd);
+    }
+    const dur = Math.max(0, Number(t.plannedDays ?? t.baseDays ?? 0));
+    const buff = Math.max(0, Number(t.bufferDays ?? 0));
+    const e = addDays(s, dur + buff);
+    starts.set(t.key, s);
+    ends.set(t.key, e);
+    t.plannedStart = fmtISO(s);
+    t.plannedEnd = fmtISO(e);
+    t.totalDays = dur + buff;
+  });
+  return { starts, ends };
+}
+
+function computeCriticalPath(tasks){
+  const map = new Map(tasks.map(t=>[t.key, t]));
+  const ordered = topoSortTasks(tasks);
+  const dist = new Map(); // longest duration to end of task
+  const prev = new Map();
+  ordered.forEach(t=>{
+    const deps=(t.deps||[]).filter(k=>map.has(k));
+    let best=0, bestDep=null;
+    deps.forEach(dk=>{
+      const v=dist.get(dk)||0;
+      if(v>best){ best=v; bestDep=dk; }
+    });
+    const w = Math.max(0, Number(t.totalDays ?? t.plannedDays ?? t.baseDays ?? 0));
+    dist.set(t.key, best + w);
+    prev.set(t.key, bestDep);
+  });
+  // find end task with max dist
+  let endKey=null, best=0;
+  dist.forEach((v,k)=>{ if(v>=best){ best=v; endKey=k; }});
+  const cp=new Set();
+  let cur=endKey;
+  while(cur){
+    cp.add(cur);
+    cur = prev.get(cur);
+  }
+  tasks.forEach(t=> t.isCritical = cp.has(t.key));
+  return cp;
+}
+
+function generateProgrammeForProject(p, opts={}){
+  const key = opts.templateKey || p.programmeTemplateKey || "standard_nz";
+  const tpl = programmeTemplateResolve(key);
+  const complexity = opts.complexity || p.programmeComplexity || "Moderate";
+  const mult = (complexity==="Simple")?1.0:(complexity==="Complex")?1.4:1.2;
+  const baseMult = (tpl.modifiers && tpl.modifiers.baseMultiplier) ? tpl.modifiers.baseMultiplier : 1.0;
+  const start = parseISODate(p.programmeStartDate) || parseISODate(p.startDate) || new Date();
+  const tasks = tpl.tasks.map(t=>({
+    id: uid(),
+    projectId: p.id,
+    key: t.key,
+    name: t.name,
+    phase: t.phase,
+    trade: t.trade,
+    deps: (t.deps||[]).slice(),
+    baseDays: Number(t.baseDays||0),
+    bufferDays: Number(t.bufferDays||0),
+    weatherSensitive: !!t.weatherSensitive,
+    isMilestone: !!t.isMilestone,
+    milestoneType: t.milestoneType || "",
+    plannedDays: Math.round(Number(t.baseDays||0) * mult * baseMult),
+    status: "Planned",
+    notes: "",
+    deletedAt: null
+  }));
+  // recompute schedule + critical path
+  computeSchedule(tasks, start);
+  computeCriticalPath(tasks);
+  p.programmeTemplateKey = key;
+  p.programmeComplexity = complexity;
+  if(!p.programmeStartDate) p.programmeStartDate = fmtISO(start);
+  saveProject(p);
+  // replace existing tasks for this project (soft delete old)
+  state.programmeTasks = aliveArr(state.programmeTasks).filter(x=>String(x.projectId)!==String(p.id));
+  state.programmeTasks = [...aliveArr(state.programmeTasks), ...tasks];
+  saveState(state);
+  return tasks;
+}
+
+function projectProgramme(p){
+  const current = programmeTasksForProject(p.id);
+  const key = p.programmeTemplateKey || "standard_nz";
+  const complexity = p.programmeComplexity || "Moderate";
+  const start = p.programmeStartDate || fmtISO(new Date());
+  const finish = current.length ? current.map(t=>t.plannedEnd).filter(Boolean).sort().slice(-1)[0] : "";
+  const totalDays = current.length ? current.reduce((a,t)=>a+(Number(t.totalDays||0)),0) : 0;
+
+  return `
+    <div class="card">
+      <div class="row space noPrint" style="gap:10px; flex-wrap:wrap">
+        <div class="row" style="gap:10px; flex-wrap:wrap">
+          <label class="sub">Template</label>
+          <select class="input" id="progTpl" style="min-width:220px">
+            <option value="standard_nz">Standard NZ Residential</option>
+            <option value="new_build">New Build</option>
+            <option value="renovation">Renovation / Alteration</option>
+            <option value="extension">Extension / Addition</option>
+            <option value="bathroom">Bathroom / Wet Area</option>
+            <option value="deck">Deck / External</option>
+            <option value="re_roof">Re-roof / Roofing</option>
+          </select>
+        </div>
+        <div class="row" style="gap:10px; flex-wrap:wrap">
+          <label class="sub">Complexity</label>
+          <select class="input" id="progCx" style="min-width:160px">
+            <option>Simple</option>
+            <option>Moderate</option>
+            <option>Complex</option>
+          </select>
+        </div>
+        <div class="row" style="gap:10px; flex-wrap:wrap">
+          <label class="sub">Start</label>
+          <input class="input" id="progStart" type="date" value="${escapeAttr(start)}" />
+        </div>
+        <button class="btn primary" id="progGen" type="button">${current.length? "Regenerate":"Generate"} programme</button>
+      </div>
+      <div class="row space" style="margin-top:10px">
+        <div class="sub">Projected finish: <b>${escapeHtml(finish || "—")}</b></div>
+        <div class="sub">Total planned days (incl buffers): <b>${totalDays || 0}</b></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      ${current.length ? programmeGantt(current, p.id) : `<div class="sub">No programme yet. Use <b>Generate programme</b>.</div>`}
+    </div>
+  
+    <div class="card" style="margin-top:12px">
+      <div class="row space noPrint"><div class="h3">Removed programme tasks</div><div class="sub">Restore tasks removed for this job</div></div>
+      <div id="removedProgrammeList" style="margin-top:10px"></div>
+    </div>
+`;
+}
+
+function programmeGantt(tasks, projectId){
+  // hide removed tasks from the active programme view
+  tasks = (tasks||[]).filter(t=>!isProgrammeTaskRemoved(t));
+  const phases = {};
+  tasks.forEach(t=>{ (phases[t.phase] = phases[t.phase] || []).push(t); });
+  const phaseKeys = Object.keys(phases);
+  const rows = phaseKeys.map(ph=>{
+    const list = phases[ph].sort((a,b)=>(a.plannedStart||"").localeCompare(b.plannedStart||""));
+    const inner = list.map(t=>{
+      const crit = t.isCritical ? "badge danger" : "badge";
+      const dur = Number(t.totalDays||0);
+      const barW = Math.min(100, Math.max(3, dur*6)); // visual only
+      return `
+        <div class="gRow">
+          <div class="gName">
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+              <span class="${crit}">${t.isCritical?"Critical":"Task"}</span>
+              ${t.isMilestone? `<span class="badge">Milestone</span>`:""}
+              <b>${escapeHtml(t.name)}</b>
+            </div>
+            <div class="sub">${escapeHtml(t.trade || "")}</div>
+          </div>
+          <div class="gDates sub">${escapeHtml(t.plannedStart||"")} → ${escapeHtml(t.plannedEnd||"")}</div>
+          <div class="gBar"><div class="bar" style="width:${barW}%"></div></div>
+          <div class="gDur sub">${dur}d</div>
+          <div class="gAct noPrint">
+            <button class="btn ghost sm" type="button"
+              data-prog-remove="${escapeAttr(t.id)}"
+              data-prog-project="${escapeAttr(projectId||"")}">Remove</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    return `<div class="gPhase"><div class="h3">${escapeHtml(ph)}</div>${inner}</div>`;
+  }).join("");
+
+  return `<div class="gantt">${rows}</div>`;
+}
+
 
 const defaultSettings = () => ({
   theme: "dark",
@@ -103,41 +953,224 @@ const defaultSettings = () => ({
   currency: "NZD"
 });
 
-function loadState(){
+/* =============================
+   IndexedDB Storage Layer (v2)
+   - Primary persistence: IndexedDB
+   - localStorage retained as a lightweight backup + migration source
+   Goals:
+   - One canonical state shape so forms/renders match fields
+   - Auto-normalise records to prevent missing-field UI glitches
+============================= */
+
+const DB_NAME = "mcb_site_manager_db";
+const DB_VERSION = 1;
+const DB_STORE = "kv"; // key/value store for state + settings
+
+let __idbPromise = null;
+let __idbReady = false;
+
+function openMCBDB(){
+  if(__idbPromise) return __idbPromise;
+  __idbPromise = new Promise((resolve, reject)=>{
+    try{
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = ()=>{
+        const db = req.result;
+        if(!db.objectStoreNames.contains(DB_STORE)){
+          db.createObjectStore(DB_STORE, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = ()=> resolve(req.result);
+      req.onerror = ()=> reject(req.error || new Error("IndexedDB open failed"));
+    }catch(err){ reject(err); }
+  });
+  return __idbPromise;
+}
+
+async function idbGet(key){
+  const db = await openMCBDB();
+  return new Promise((resolve, reject)=>{
+    const tx = db.transaction(DB_STORE, "readonly");
+    const store = tx.objectStore(DB_STORE);
+    const req = store.get(key);
+    req.onsuccess = ()=> resolve(req.result ? req.result.value : null);
+    req.onerror = ()=> reject(req.error || new Error("IndexedDB get failed"));
+  });
+}
+async function idbSet(key, value){
+  const db = await openMCBDB();
+  return new Promise((resolve, reject)=>{
+    const tx = db.transaction(DB_STORE, "readwrite");
+    const store = tx.objectStore(DB_STORE);
+    store.put({ key, value });
+    tx.oncomplete = ()=> resolve(true);
+    tx.onerror = ()=> reject(tx.error || new Error("IndexedDB set failed"));
+  });
+}
+
+function nowISO(){ return new Date().toISOString(); }
+
+// Canonical lists expected throughout the UI.
+// If a list is missing, forms/renders can misalign (blank cells / errors).
+const CANON_LIST_KEYS = [
+  "projects","tasks","diary","variations","subbies","deliveries","leads","inspections",
+  "programmeTasks","programmeHistoryStats",
+  "hsProfiles","hsInductions","hsHazards","hsToolboxes","hsIncidents"
+];
+
+// Ensure every record has a stable id and lifecycle fields.
+function normaliseRecord(rec){
+  if(!rec || typeof rec !== "object") return rec;
+  const r = { ...rec };
+  if(!r.id) r.id = uid();
+  if(!r.createdAt) r.createdAt = nowISO();
+  if(!r.updatedAt) r.updatedAt = r.createdAt;
+
+  // Harden common foreign keys so filters don't fail on number vs string mismatch.
+  if(r.projectId != null) r.projectId = String(r.projectId);
+  if(r.leadId != null) r.leadId = String(r.leadId);
+  if(r.taskId != null) r.taskId = String(r.taskId);
+
+  return r;
+}
+
+function normaliseState(s){
+  const base = { ...defaults(), ...(s||{}) };
+  CANON_LIST_KEYS.forEach(k=>{
+    if(!Array.isArray(base[k])) base[k] = [];
+    base[k] = base[k].filter(Boolean).map(normaliseRecord);
+  });
+
+  // UI selections object is expected in multiple modules.
+  if(!base.uiSelections) base.uiSelections = { tasks:{}, diary:{}, hs:{} };
+  if(!base.uiSelections.tasks) base.uiSelections.tasks = {};
+  if(!base.uiSelections.diary) base.uiSelections.diary = {};
+  if(!base.uiSelections.hs) base.uiSelections.hs = {};
+
+  return base;
+}
+
+// LocalStorage backup keys (legacy)
+
+function loadStateFromLocalStorage(){
   try{
     const raw = localStorage.getItem(STORE_KEY);
-    if(!raw) return defaults();
-    const parsed = JSON.parse(raw);
-    return { ...defaults(), ...parsed };
-  }catch(e){
-    return defaults();
-  }
+    if(!raw) return null;
+    return JSON.parse(raw);
+  }catch(e){ return null; }
 }
-function saveState(state){
-  localStorage.setItem(STORE_KEY, JSON.stringify(state));
-}
-function loadSettings(){
+function loadSettingsFromLocalStorage(){
   try{
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if(!raw) return defaultSettings();
-    return { ...defaultSettings(), ...JSON.parse(raw) };
-  }catch(e){
-    return defaultSettings();
-  }
+    if(!raw) return null;
+    return JSON.parse(raw);
+  }catch(e){ return null; }
+}
+function saveStateToLocalStorage(s){
+  try{ localStorage.setItem(STORE_KEY, JSON.stringify(s)); }catch(e){}
+}
+function saveSettingsToLocalStorage(s){
+  try{ localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); }catch(e){}
+}
+
+// Debounced IDB writes to avoid performance issues when many UI actions occur quickly.
+let __saveTimer = null;
+let __pendingState = null;
+let __pendingSettings = null;
+
+function schedulePersist(){
+  if(__saveTimer) return;
+  __saveTimer = setTimeout(async ()=>{
+    const ps = __pendingState; const pset = __pendingSettings;
+    __pendingState = null; __pendingSettings = null;
+    __saveTimer = null;
+    try{
+      if(ps) await idbSet("state", ps);
+      if(pset) await idbSet("settings", pset);
+    }catch(e){
+      // If IDB fails (private mode / quota), localStorage backup still works.
+    }
+  }, 150);
+}
+
+function loadState(){
+  // Synchronous boot: use localStorage (fast); IDB hydrates in initStorageHydrate().
+  const local = loadStateFromLocalStorage();
+  return normaliseState(local || defaults());
+}
+function saveState(s){
+  const next = normaliseState(s);
+  // Always keep a backup for easy export/debug and to survive IDB issues.
+  saveStateToLocalStorage(next);
+  __pendingState = next;
+  schedulePersist();
+}
+function loadSettings(){
+  const local = loadSettingsFromLocalStorage();
+  return { ...defaultSettings(), ...(local || {}) };
 }
 function saveSettings(s){
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  const next = { ...defaultSettings(), ...(s||{}) };
+  saveSettingsToLocalStorage(next);
+  __pendingSettings = next;
+  schedulePersist();
+}
+
+async function initStorageHydrate(){
+  // Hydrate from IndexedDB if available; otherwise seed it from localStorage/defaults.
+  try{
+    await openMCBDB();
+    __idbReady = true;
+
+    const idbState = await idbGet("state");
+    const idbSettings = await idbGet("settings");
+
+    if(idbState){
+      state = normaliseState(idbState);
+      saveStateToLocalStorage(state);
+    }else{
+      await idbSet("state", state);
+    }
+
+    if(idbSettings){
+      settings = { ...defaultSettings(), ...(idbSettings||{}) };
+      saveSettingsToLocalStorage(settings);
+    }else{
+      await idbSet("settings", settings);
+    }
+  }catch(e){
+    __idbReady = false;
+    // fallback: already booted from localStorage
+  }
 }
 
 let state = loadState();
-// H&S defaults
-state.hsProfiles = state.hsProfiles || [];
-state.hsInductions = state.hsInductions || [];
-state.hsHazards = state.hsHazards || [];
-state.hsToolboxes = state.hsToolboxes || [];
-state.hsIncidents = state.hsIncidents || [];
-// UI selections (Fieldwire-style)
-state.uiSelections = state.uiSelections || { tasks:{}, diary:{}, hs:{}};
+
+// ===== PHASE A: Pipeline + Project Stage =====
+const PROJECT_STAGES = ["Precon","Active Build","Handover","Warranty","Archived"];
+const LEAD_STATUSES = ["New","Contacted","Site visit booked","Quote requested","Quoted","Won","Lost","Converted"];
+
+function applyStateMigrations(){
+  // migrate missing fields
+  try{
+    state.projects = (state.projects||[]).map(p=> p ? ({...p, stage: p.stage || "Active Build"}) : p);
+    if(!Array.isArray(state.leads)) state.leads = [];
+  }catch(e){}
+
+  // H&S defaults
+  state.hsProfiles = state.hsProfiles || [];
+  state.hsInductions = state.hsInductions || [];
+  state.hsHazards = state.hsHazards || [];
+  state.hsToolboxes = state.hsToolboxes || [];
+  state.hsIncidents = state.hsIncidents || [];
+
+  // UI selections (Fieldwire-style)
+  state.uiSelections = state.uiSelections || { tasks:{}, diary:{}, hs:{} };
+
+  // keep canonical shape tight
+  try{ state = normaliseState(state); }catch(e){}
+}
+applyStateMigrations();
 
 let settings = loadSettings();
 
@@ -146,11 +1179,27 @@ function applyTheme(){
 }
 applyTheme();
 
+// Hydrate from IndexedDB (authoritative) then re-apply migrations and refresh UI.
+initStorageHydrate().then(()=>{
+  try{ applyStateMigrations(); }catch(e){}
+  try{ applyTheme(); }catch(e){}
+  try{ saveState(state); }catch(e){} // ensures normalised state is persisted
+  try{
+    // render may not exist yet, but function declarations are hoisted.
+    render(); try{renderDeletedProjectsUI();}catch(e){}
+  }catch(e){}
+});
+
 // Service worker
 const __NO_SW__ = new URLSearchParams(location.search).has("nosw");
 if("serviceWorker" in navigator){
   window.addEventListener("load", async ()=>{
     try{ await navigator.serviceWorker.register("./sw.js"); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
   });
 }
 
@@ -296,6 +1345,23 @@ function closeModal(){
   $("#modalBack").classList.remove("show");
   $("#modal").innerHTML = "";
 }
+
+function openModal(html){
+  $("#modal").innerHTML = html || "";
+  $("#modalBack").classList.add("show");
+
+  // Close actions
+  const closeBtn = $("#closeModalBtn", $("#modal"));
+  const cancelBtn = $("#cancelModalBtn", $("#modal"));
+  if(closeBtn) closeBtn.onclick = closeModal;
+  if(cancelBtn) cancelBtn.onclick = closeModal;
+
+  // Clicking the backdrop closes the modal
+  $("#modalBack").onclick = (e)=>{
+    if(e && e.target && e.target.id==="modalBack") closeModal();
+  };
+}
+
 $("#modalBack").addEventListener("click", (e)=>{
   if(e.target.id === "modalBack") closeModal();
 });
@@ -533,8 +1599,8 @@ function renderHSInductions(pid){
             <div class="title">${escapeHtml(x.name||"")}</div>
             <div class="muted">${escapeHtml(x.company||"")} • ${formatDateNZ(x.date)}</div>
           </div>
-          <button class="btn" data-hsedit="induction" data-id="${x.id}">Edit</button>
-          <button class="btn danger" data-hsdel="induction" data-id="${x.id}">Delete</button>
+          <button class="btn" data-hsedit="induction" data-id="${h.id}">Edit</button>
+          <button class="btn danger" data-hsdel="induction" data-id="${h.id}">Delete</button>
         </div>
       `).join("") || `<div class="muted" style="padding:12px 0;">No inductions yet.</div>`}
     </div>
@@ -557,7 +1623,7 @@ function renderHSHazards(pid){
         const overdueCls = overdue ? "dangerText" : "";
         const meta = `${escapeHtml(h.status||"Open")} • Review ${formatDateNZ(h.reviewDate)}${score?` • ${score}`:""}`;
         return `
-          <div class="fwListItem" data-hsopen="hazard" data-id="${x.id}"><div class="fwMain">
+          <div class="fwListItem" data-hsopen="hazard" data-id="${h.id}"><div class="fwMain">
               <div class="fwTitle">${escapeHtml(h.hazard||"")}</div>
               <div class="muted ${overdueCls}">${meta}</div>
             </div>
@@ -585,8 +1651,8 @@ function renderHSToolbox(pid){
             <div class="title">${formatDateNZ(x.date)} • ${escapeHtml(x.conductedBy||"")}</div>
             <div class="muted">${escapeHtml((x.topics||"").slice(0,80))}${(x.topics||"").length>80?"…":""}</div>
           </div>
-          <button class="btn" data-hsedit="toolbox" data-id="${x.id}">Edit</button>
-          <button class="btn danger" data-hsdel="toolbox" data-id="${x.id}">Delete</button>
+          <button class="btn" data-hsedit="toolbox" data-id="${h.id}">Edit</button>
+          <button class="btn danger" data-hsdel="toolbox" data-id="${h.id}">Delete</button>
         </div>
       `).join("") || `<div class="muted" style="padding:12px 0;">No toolbox meetings yet.</div>`}
     </div>
@@ -607,8 +1673,8 @@ function renderHSIncidents(pid){
             <div class="title">${formatDateNZ(x.date)} • ${escapeHtml(x.type||"Incident")}</div>
             <div class="muted">${escapeHtml((x.description||"").slice(0,80))}${(x.description||"").length>80?"…":""}</div>
           </div>
-          <button class="btn" data-hsedit="incident" data-id="${x.id}">Edit</button>
-          <button class="btn danger" data-hsdel="incident" data-id="${x.id}">Delete</button>
+          <button class="btn" data-hsedit="incident" data-id="${h.id}">Edit</button>
+          <button class="btn danger" data-hsdel="incident" data-id="${h.id}">Delete</button>
         </div>
       `).join("") || `<div class="muted" style="padding:12px 0;">No incidents yet.</div>`}
     </div>
@@ -1008,11 +2074,40 @@ function formatDateNZ(iso){
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
+function hsHandleDelegatedClick(e){
+  const t = e.target && (e.target.closest ? e.target.closest("button") : e.target);
+  if(!t) return;
+  const id = t.id || "";
+  if(!id) return;
+
+  // Only act when H&S screen is visible
+  const hsRoot = document.querySelector(".hsDash") || document.getElementById("hsContent");
+  if(!hsRoot) return;
+
+  const pid = hsGetActiveProjectId ? hsGetActiveProjectId() : (state.hsActiveProjectId || state.activeProjectId || "");
+  if(id==="hsQuickHazard"){ e.preventDefault(); openHSHazardForm(pid); }
+  else if(id==="hsQuickToolbox"){ e.preventDefault(); openHSToolboxForm(pid); }
+  else if(id==="hsQuickIncident"){ e.preventDefault(); openHSIncidentForm(pid); }
+  else if(id==="hsQuickInduction"){ e.preventDefault(); openHSInductionForm(pid); }
+  else if(id==="hsGoHazards"){ e.preventDefault(); state.hsActiveView="hazards"; saveState(state); render(); }
+}
+function hsEnsureDelegated(){
+  if(window.__hsDelegated) return;
+  window.__hsDelegated = true;
+  document.addEventListener("click", hsHandleDelegatedClick, true);
+}
+
 function renderHSPage(app, params){
   setHeader("H&S");
   app.innerHTML = renderHS();
   // bind after DOM is injected
   try{ hsBindActions(); }catch(e){ console.warn("hsBindActions failed", e); }
+  try{ hsEnsureDelegated(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
 }
 
 function render(){
@@ -1032,13 +2127,17 @@ function render(){
     b.classList.toggle("primary", b.dataset.nav === path);
   });
 
+  if(path === "pipeline") return renderPipeline(app, params);
+  if(path === "lead") return renderLeadDetail(app, params);
   if(path === "projects") return renderProjects(app, params);
   if(path === "project") return renderProjectDetail(app, params);
   if(path === "tasks") return renderTasks(app, params);
   if(path === "diary") return renderDiary(app, params);
   if(path === "reports") return renderReports(app, params);
   if(path === "hs") return renderHSPage(app, params);
-  if(path === "settings") return renderSettings(app, params);
+    if(path === "equipment") return renderEquipmentPage(app, params);
+  if(path === "fleet") return renderFleetPage(app, params);
+if(path === "settings") return renderSettings(app, params);
   renderDeletedProjectsUI();
   // fallback
   navTo("projects");
@@ -1048,6 +2147,11 @@ window.addEventListener("hashchange", render);
 window.addEventListener("load", ()=>{
   if(!location.hash) navTo("projects");
   render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
 });
 
 // Footer nav
@@ -1125,6 +2229,11 @@ $("#importFile").addEventListener("change", async (e)=>{
     await saveSettings(settings);
     applyTheme();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     alert("Imported successfully.");
   }catch(err){
     console.error(err);
@@ -1135,6 +2244,32 @@ $("#importFile").addEventListener("change", async (e)=>{
 });
 
 // ----------------- Projects -----------------
+
+
+function renderFleetPage(app){
+  setHeader("Fleet");
+  app.innerHTML = renderFleet();
+  try{ bindFleetEvents(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
+function renderEquipmentPage(app){
+  setHeader("Equipment");
+  // Render company-wide equipment register
+  app.innerHTML = renderEquipment();
+  // renderEquipment writes a full page; we still need to bind events
+  try{ bindEquipmentEvents(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
 function renderProjects(app){
   setHeader("Projects");
   const list = aliveArr(state.projects)
@@ -1167,6 +2302,27 @@ function renderProjects(app){
       </div>
     </div>
   `;
+
+  const renderProjectsList = (arr)=>{
+    const el = $("#projectList");
+    if(!el) return;
+    el.innerHTML = arr.length ? arr.map(p=>projectCard(p)).join("") : `<div class="sub">No projects match your filter.</div>`;
+  };
+  const applyProjectFilters = ()=>{
+    const q = ($("#projSearch")?.value || "").toLowerCase().trim();
+    const stg = $("#projStageFilter")?.value || "";
+    const all = aliveArr(state.projects).slice().sort((a,b)=> (b.updatedAt||"").localeCompare(a.updatedAt||""));
+    const filtered = all.filter(p=>{
+      const s = (p.stage || "Active Build");
+      const hitsStage = !stg || s===stg;
+      const hitsQ = !q || ((p.name||"").toLowerCase().includes(q) || (p.address||"").toLowerCase().includes(q) || (p.clientName||"").toLowerCase().includes(q));
+      return hitsStage && hitsQ;
+    });
+    renderProjectsList(filtered);
+  };
+  if($("#projStageFilter")) $("#projStageFilter").onchange = applyProjectFilters;
+  if($("#projSearch")) $("#projSearch").oninput = applyProjectFilters;
+
   $("#newProject").onclick = ()=> openProjectForm();
   $("#demoBtn").onclick = ()=> loadDemo();
   $$("#projectList .item").forEach(el=>{
@@ -1213,6 +2369,11 @@ function renderProjects(app){
       // keep subbies global
       saveState(state);
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   }));
   // Upcoming card navigation
@@ -1222,6 +2383,11 @@ function renderProjects(app){
         const nav = JSON.parse(decodeURIComponent(el.dataset.upnav));
         if(nav?.route) navTo(nav.route, nav.params || {});
       }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     });
   });
   $("#upcomingRefresh") && ($("#upcomingRefresh").onclick = ()=> render());
@@ -1235,7 +2401,10 @@ function projectCard(p){
     <div class="item" data-id="${p.id}">
       <div class="row space">
         <div>
-          <div class="title">${escapeHtml(p.name || "Untitled project")}</div>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+            <div class="title">${escapeHtml(p.name || "Untitled project")}</div>
+            <span class="badge">${escapeHtml(p.stage || "Active Build")}</span>
+          </div>
           <div class="meta">${addr}</div>
           <div class="meta">Coords: ${coords}</div>
         </div>
@@ -1251,7 +2420,7 @@ function projectCard(p){
 
 function openProjectForm(p=null){
   const isEdit = !!p;
-  const data = p || { id: uid(), name:"", address:"", clientName:"", clientPhone:"", notes:"", lat:null, lng:null };
+  const data = p || { id: uid(), name:"", address:"", clientName:"", clientPhone:"", notes:"", lat:null, lng:null, stage:"Active Build" };
   showModal(`
     <div class="row space">
       <h2>${isEdit ? "Edit Project" : "New Project"}</h2>
@@ -1316,6 +2485,11 @@ function openProjectForm(p=null){
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
   };
 
   $("#delP") && ($("#delP").onclick = ()=>{
@@ -1341,6 +2515,11 @@ function openProjectForm(p=null){
       saveState(state);
       closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -1366,6 +2545,7 @@ function renderProjectDetail(app, params){
     ["map","Live Map"],
     ["tasks","Tasks"],
     ["diary","Diary"],
+    ["programme","Programme"],
     ["variations","Variations"],
     ["subbies","Subbies"],
     ["deliveries","Deliveries"],
@@ -1400,6 +2580,7 @@ function renderProjectDetail(app, params){
   if(tab==="map") wrap.innerHTML = projectMap(p);
   if(tab==="tasks") wrap.innerHTML = projectTasks(p);
   if(tab==="diary") wrap.innerHTML = projectDiary(p);
+  if(tab==="programme") wrap.innerHTML = projectProgramme(p);
   if(tab==="variations") wrap.innerHTML = projectVariations(p);
   if(tab==="subbies") wrap.innerHTML = projectSubbies(p);
   if(tab==="deliveries") wrap.innerHTML = projectDeliveries(p);
@@ -1407,6 +2588,69 @@ function renderProjectDetail(app, params){
   if(tab==="reports") wrap.innerHTML = projectReports(p);
 
   bindProjectTabEvents(p, tab);
+}
+
+
+function projectEquipmentCard(p){
+  const assigned = aliveArr(state.equipment).filter(e=>!e.deletedAt && String(e.projectId)===String(p.id))
+    .sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  return `
+    <div class="card">
+      <div class="row space" style="align-items:center">
+        <h2>Equipment</h2>
+        <button class="btn" type="button" data-assign-equipment="${escapeAttr(p.id)}">Assign</button>
+      </div>
+      <div class="sub">Company equipment assigned to this site.</div>
+      <hr/>
+      ${assigned.length ? assigned.map(e=>`
+        <div class="row space" style="gap:10px; margin:10px 0">
+          <div>
+            <div style="font-weight:800">${escapeHtml(e.name||"Equipment")}</div>
+            <div class="sub">${escapeHtml(e.type||"")}${e.assetTag?` • ${escapeHtml(e.assetTag)}`:""}</div>
+          </div>
+          <div class="row" style="gap:8px">
+            <button class="btn ghost sm" type="button" data-unassign-equipment="${escapeAttr(e.id)}">Remove</button>
+            <button class="btn ghost sm" type="button" data-eq-view="${escapeAttr(e.id)}">Open</button>
+          </div>
+        </div>
+      `).join("") : `<div class="sub">No equipment assigned yet.</div>`}
+    </div>
+  `;
+}
+function assignEquipmentModal(projectId){
+  const p = projectById(projectId);
+  const all = aliveArr(state.equipment).filter(e=>!e.deletedAt && (e.status||"active")!=="retired")
+    .sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  return `
+    <div class="modal">
+      <div class="modalCard">
+        <div class="row space" style="align-items:center">
+          <div>
+            <div class="h2">Assign equipment</div>
+            <div class="sub">Choose equipment to assign to <b>${escapeHtml(p?.name||"site")}</b>.</div>
+          </div>
+          <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+        </div>
+        <div class="list" style="margin-top:14px; max-height:55vh; overflow:auto">
+          ${all.map(e=>{
+            const assigned = String(e.projectId||"")===String(projectId);
+            return `
+            <div class="listItem">
+              <div class="row space" style="gap:12px">
+                <div>
+                  <div style="font-weight:800">${escapeHtml(e.name||"Equipment")}</div>
+                  <div class="sub">${escapeHtml(e.type||"")}${e.assetTag?` • ${escapeHtml(e.assetTag)}`:""}</div>
+                </div>
+                <button class="btn ${assigned?"ghost":"primary"} sm" type="button" data-assign-eq-item="${escapeAttr(e.id)}" data-project="${escapeAttr(projectId)}">${assigned?"Assigned":"Assign"}</button>
+              </div>
+            </div>`;
+          }).join("")}
+        </div>
+        <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+          <button class="btn ghost" id="cancelModalBtn" type="button">Close</button>
+        </div>
+      </div>
+    </div>`;
 }
 
 function projectOverview(p){
@@ -1438,7 +2682,7 @@ function projectOverview(p){
         <hr/>
         <h2>Notes</h2>
         <div class="sub">${escapeHtml(p.notes||"—")}</div>
-      </div>
+      ${projectEquipmentCard(p)}</div>
     </div>
   `;
 }
@@ -1495,6 +2739,11 @@ function bindProjectTabEvents(p, tab){
 
         saveState(state); renderTasks(app, { projectId });
 render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
@@ -1509,10 +2758,33 @@ render(); try{renderDeletedProjectsUI();}catch(e){}
 
         saveState(state); renderDiary(app, { projectId });
 render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
-  if(tab==="variations"){
+  
+  if(tab==="programme"){
+    $("#progTpl") && ($("#progTpl").value = (p.programmeTemplateKey || "standard_nz"));
+    $("#progCx") && ($("#progCx").value = (p.programmeComplexity || "Moderate"));
+    $("#progGen") && ($("#progGen").onclick = ()=>{
+      const tpl = $("#progTpl").value;
+      const cx = $("#progCx").value;
+      const sd = $("#progStart").value;
+      p.programmeStartDate = sd || p.programmeStartDate || fmtISO(new Date());
+      generateProgrammeForProject(p, { templateKey: tpl, complexity: cx });
+      render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+    });
+  }
+if(tab==="variations"){
     $("#addVarProj").onclick = ()=> openVariationForm({ projectId:p.id });
     $$("#varListProj [data-action='edit']").forEach(b=>b.onclick = ()=> openVariationForm(state.variations.find(v=>String(v.id)===String(b.dataset.id))));
     $$("#varListProj [data-action='delete']").forEach(b=>b.onclick = ()=>{
@@ -1522,6 +2794,11 @@ render(); try{renderDeletedProjectsUI();}catch(e){}
 // NOTE: soft delete handled elsewhere
 
         saveState(state); render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
@@ -1543,6 +2820,11 @@ render(); try{renderDeletedProjectsUI();}catch(e){}
           : t
         );
         saveState(state); render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
@@ -1556,11 +2838,17 @@ render(); try{renderDeletedProjectsUI();}catch(e){}
 // NOTE: soft delete handled elsewhere
 
         saveState(state); render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
   if(tab==="inspections"){
     $("#addInspection").onclick = ()=> openInspectionForm({ projectId:p.id });
+    $("#cccPlanBtn") && ($("#cccPlanBtn").onclick = ()=> openCCCPlanModal(p));
     $$("#inspectionListProj [data-action='edit']").forEach(b=>b.onclick = ()=> openInspectionForm(state.inspections.find(i=>String(i.id)===String(b.dataset.id))));
     $$("#inspectionListProj [data-action='delete']").forEach(b=>b.onclick = ()=>{
       const i = state.inspections.find(x=>String(x.id)===String(b.dataset.id));
@@ -1569,6 +2857,11 @@ render(); try{renderDeletedProjectsUI();}catch(e){}
 // NOTE: soft delete handled elsewhere
 
         saveState(state); render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
       }
     });
   }
@@ -1790,7 +3083,10 @@ function projectInspections(p){
   const inspections = aliveArr(state.inspections)
     .filter(i=>i.projectId===p.id && isAlive(i))
     .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
-  const ccc = buildCCCStatus(p.id, inspections);
+  const planned = (p.cccPlanTypes && Array.isArray(p.cccPlanTypes)) ? p.cccPlanTypes : [];
+  const ccc = buildCCCStatus(p.id, inspections, planned);
+  const plannedCount = planned.length;
+  const plannedList = cccSortTypes(planned);
   return `
     <div class="grid two">
       <div class="card">
@@ -1804,7 +3100,12 @@ function projectInspections(p){
       </div>
       <div class="card">
         <h2>CCC tracker</h2>
-        <div class="sub">Mark each inspection result to track CCC readiness.</div>
+        <div class="sub">Pick which inspections apply to this job (planning). Scheduling is optional.</div>
+        <div class="row space noPrint" style="margin-top:10px">
+          <div class="sub"><strong id="cccPlannedCount">${plannedCount}</strong> planned</div>
+          <button class="btn" id="cccPlanBtn" type="button">Choose inspections</button>
+        </div>
+        ${plannedList.length ? `<div class="sub" style="margin-top:8px">Order: ${plannedList.map(t=>`<span class="badge">${escapeHtml(t)}</span>`).join(" ")}</div>` : `<div class="sub" style="margin-top:8px">No planned inspections yet. Choose inspections to build your CCC plan.</div>`}
         <hr/>
         ${ccc}
       </div>
@@ -1834,16 +3135,24 @@ function inspectionRow(i){
     </div>
   `;
 }
-function buildCCCStatus(projectId, inspections){
-  // lightweight stage list – editable later
-  const stages = ["Pre-slab", "Pre-line", "Post-line", "Final"];
-  const rows = stages.map(s=>{
-    const done = inspections.filter(i=> (i.type||"").toLowerCase().includes(s.toLowerCase().replace("-","")) && i.result==="Pass").length>0;
-    const badge = done ? `<span class="badge ok">✔ Passed</span>` : `<span class="badge warn">⏳ Pending</span>`;
-    return `<div class="row space"><div><strong>${escapeHtml(s)}</strong></div><div>${badge}</div></div>`;
+function buildCCCStatus(projectId, inspections, plannedTypes){
+  const planned = Array.isArray(plannedTypes) && plannedTypes.length ? cccSortTypes(plannedTypes) : cccSortTypes(["Pre-slab / Pre-pour (foundations)","Framing / pre-line inspection","Insulation inspection","Final building inspection / CCC final"]);
+  const norm = s=>String(s||"").trim().toLowerCase();
+  const rows = planned.map(t=>{
+    const hits = inspections.filter(i=> norm(i.type)===norm(t) && isAlive(i));
+    let status = "Pending";
+    let cls = "warn";
+    if(hits.some(h=>h.result==="Pass")){ status="Passed"; cls="ok"; }
+    else if(hits.some(h=>h.result==="Fail")){ status="Failed"; cls="bad"; }
+    else if(hits.length){ status = hits[0].result || "Booked"; cls="warn"; }
+    const badge = status==="Passed" ? `<span class="badge ok">✔ Passed</span>` :
+                  status==="Failed" ? `<span class="badge bad">✖ Failed</span>` :
+                  `<span class="badge warn">⏳ ${escapeHtml(status)}</span>`;
+    return `<div class="row space"><div><strong>${escapeHtml(t)}</strong></div><div>${badge}</div></div>`;
   }).join("<hr/>");
   return rows;
 }
+
 
 function projectReports(p){
   return `
@@ -1867,7 +3176,7 @@ function projectReports(p){
 function renderTasks(app, params){
   setHeader("Tasks");
   const projectId = params.projectId || "";
-  const selectedId = params.id || (state.uiSelections?.tasks?.selectedId || "");
+  const selectedId = params.id || "";
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   const tasks = aliveArr(state.tasks)
     .filter(t=> !projectId || t.projectId===projectId)
@@ -1878,9 +3187,7 @@ function renderTasks(app, params){
     const tsel = aliveArr(state.tasks).find(t=>String(t.id)===String(selectedId));
     if(tsel){
       state.uiSelections.tasks = state.uiSelections.tasks || {};
-      state.uiSelections.tasks.selectedId = String(selectedId);
-      saveState(state);
-      app.innerHTML = renderTaskDetail(tsel);
+      updateTaskDetailPanel(tsel, projectId);
       bindTaskDetail(tsel, projectId);
       return;
     } else {
@@ -1889,7 +3196,19 @@ function renderTasks(app, params){
       delete state.uiSelections.tasks.selectedId;
       saveState(state);
     }
-  }
+  
+  // fill_taskDetailBody
+  try{
+    const sid = getSelected("tasks");
+    const body = document.getElementById("taskDetailBody");
+    if(body){
+      const item = sid ? aliveArr(state.tasks).find(x=>String(x.id)===String(sid)) : null;
+      body.innerHTML = renderTaskDetailPane(item);
+      if(item) bindTaskDetailPane(item);
+    }
+  }catch(e){}
+
+}
 app.innerHTML = `
     <div class="card">
       <div class="row space">
@@ -2015,6 +3334,8 @@ function openTaskForm(seed={}){
     dueDate: "",
     assignedSubbieId: null,
     photos: [],
+    photosTaken: false,
+    photosJson: "[]",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -2089,6 +3410,11 @@ t.updatedAt = new Date().toISOString();
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     } finally {
       __hint && __hint.remove();
       setBtnBusy(__btn, false);
@@ -2105,6 +3431,11 @@ t.updatedAt = new Date().toISOString();
       renderTasks(app, { projectId });
 closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -2140,7 +3471,7 @@ function openDiaryView(d){
 function renderDiary(app, params){
   setHeader("Diary");
   const projectId = params.projectId || "";
-  const selectedId = params.id || (state.uiSelections?.tasks?.selectedId || "");
+  const selectedId = params.id || "";
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   const entries = aliveArr(state.diary)
     .filter(d=> !projectId || d.projectId===projectId)
@@ -2151,9 +3482,7 @@ function renderDiary(app, params){
     const dsel = aliveArr(state.diary).find(d=>String(d.id)===String(selectedId));
     if(dsel){
       state.uiSelections.diary = state.uiSelections.diary || {};
-      state.uiSelections.diary.selectedId = String(selectedId);
-      saveState(state);
-      app.innerHTML = renderDiaryDetail(dsel);
+      updateDiaryDetailPanel(dsel, projectId);
       bindDiaryDetail(dsel, projectId);
       return;
     } else {
@@ -2161,7 +3490,19 @@ function renderDiary(app, params){
       delete state.uiSelections.diary.selectedId;
       saveState(state);
     }
-  }
+  
+  // fill_diaryDetailBody
+  try{
+    const sid = getSelected("diary");
+    const body = document.getElementById("diaryDetailBody");
+    if(body){
+      const item = sid ? aliveArr(state.diary).find(x=>String(x.id)===String(sid)) : null;
+      body.innerHTML = renderDiaryDetailPane(item);
+      if(item) bindDiaryDetailPane(item);
+    }
+  }catch(e){}
+
+}
 app.innerHTML = `
     <div class="card">
       <div class="row space">
@@ -2192,14 +3533,7 @@ app.innerHTML = `
     const id = row.dataset.id;
     navTo("diary", Object.assign({}, projectId ? {projectId} : {}, { id }));
   });
-        if(d && confirmDelete(`diary entry ${dateFmt(d.date)}`)){
-      state.diary = softDeleteById(state.diary, d.id);
-// NOTE: soft delete handled elsewhere
-
-      saveState(state); renderDiary(app, { projectId });
-render(); try{renderDeletedProjectsUI();}catch(e){}
-    }
-  });
+  // (Fieldwire UI refactor) Delete is handled by detail view actions.
 }
 function diaryRowWithProject(d){
   const p = projectById(d.projectId);
@@ -2292,6 +3626,8 @@ function openDiaryForm(seed={}){
     category: "Labour",
     rate: "",
     photos: [],
+    photosTaken: false,
+    photosJson: "[]",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -2372,6 +3708,11 @@ d.updatedAt = new Date().toISOString();
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     } finally {
       __hint && __hint.remove();
       setBtnBusy(__btn, false);
@@ -2388,6 +3729,11 @@ d.updatedAt = new Date().toISOString();
       renderDiary(app, { projectId });
 closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -2404,6 +3750,8 @@ function openVariationForm(seed={}){
     amount: "",
     status: "Draft",
     photos: [],
+    photosTaken: false,
+    photosJson: "[]",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -2471,6 +3819,11 @@ function openVariationForm(seed={}){
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     } finally {
       __hint && __hint.remove();
       setBtnBusy(__btn, false);
@@ -2486,6 +3839,11 @@ function openVariationForm(seed={}){
       saveState(state);
       closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -2555,6 +3913,11 @@ function openSubbieForm(seed=null){
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
   };
 
   $("#delS") && ($("#delS").onclick = ()=>{
@@ -2566,6 +3929,11 @@ function openSubbieForm(seed=null){
       saveState(state);
       closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -2583,6 +3951,8 @@ function openDeliveryForm(seed={}){
     dropPoint: "",
     notes: "",
     photos: [],
+    photosTaken: false,
+    photosJson: "[]",
     createdAt:new Date().toISOString(),
     updatedAt:new Date().toISOString()
   };
@@ -2652,6 +4022,11 @@ d.updatedAt = new Date().toISOString();
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     } finally {
       __hint && __hint.remove();
       setBtnBusy(__btn, false);
@@ -2667,6 +4042,11 @@ d.updatedAt = new Date().toISOString();
       saveState(state);
       closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
@@ -2683,6 +4063,8 @@ function openInspectionForm(seed={}){
     inspector: "",
     notes: "",
     photos: [],
+    photosTaken: false,
+    photosJson: "[]",
     createdAt:new Date().toISOString(),
     updatedAt:new Date().toISOString()
   };
@@ -2699,7 +4081,9 @@ function openInspectionForm(seed={}){
     <div class="grid two">
       <div>
         <label>Type</label>
-        <input id="i_type" class="input" value="${escapeHtml(i.type||"")}" placeholder="Pre-slab / Pre-line / Post-line / Final / etc" />
+        <select id="i_type" class="input">
+          ${INSPECTION_TYPES_NZ.map(t=>`<option value="${escapeHtml(t)}" ${t===i.type?"selected":""}>${escapeHtml(t)}</option>`).join("")}
+        </select>
       </div>
       <div>
         <label>Date</label>
@@ -2714,6 +4098,13 @@ function openInspectionForm(seed={}){
     <input id="i_insp" class="input" value="${escapeHtml(i.inspector||"")}" placeholder="Optional" />
     <label>Notes</label>
     <textarea id="i_notes" class="input">${escapeHtml(i.notes||"")}</textarea>
+    <div style="margin-top:10px">
+      <label style="display:flex;align-items:center;gap:10px">
+        <input id="i_photosTaken" type="checkbox" style="transform:scale(1.15)" ${ (i.photosTaken===true || (typeof i.photosJson==="string" && i.photosJson.trim() && i.photosJson.trim()!=="[]")) ? "checked" : "" } />
+        <span>Photos taken</span>
+      </label>
+      <div class="sub">Tick if photos were taken on site (syncs via photosJson).</div>
+    </div>
     <label>Photos</label>
     <input id="i_photos" class="input" type="hidden" accept="image/*" multiple />
     ${i.photos?.length ? `<div class="thumbgrid">${i.photos.map(ph=>`<div class="thumb"><img src="${ph.dataUrl}" alt="${escapeHtml(ph.name)}"/></div>`).join("")}</div>` : ""}
@@ -2739,6 +4130,9 @@ function openInspectionForm(seed={}){
     i.result = $("#i_result").value;
     i.inspector = $("#i_insp").value.trim();
     i.notes = $("#i_notes").value.trim();
+    i.photosTaken = !!$("#i_photosTaken")?.checked;
+    i.photosJson = JSON.stringify(i.photosTaken ? [{taken:true, at:new Date().toISOString()}] : []);
+
     i.photos = [...(i.photos||[]), ...added];
     i.updatedAt = new Date().toISOString();
     if(!i.projectId) alert("Project required.");
@@ -2751,6 +4145,11 @@ function openInspectionForm(seed={}){
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     } finally {
       __hint && __hint.remove();
       setBtnBusy(__btn, false);
@@ -2766,11 +4165,81 @@ function openInspectionForm(seed={}){
       saveState(state);
       closeModal();
       render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
     }
   });
 }
 
+;
 // ----------------- Reports -----------------
+function openCCCPlanModal(project){
+  const p = projectById(project.id || project);
+  if(!p) return;
+  const current = new Set(Array.isArray(p.cccPlanTypes) ? p.cccPlanTypes : []);
+  const types = cccSortTypes(INSPECTION_TYPES_NZ);
+  showModal(`
+    <div class="modalCard">
+      <div class="row space">
+        <h2>CCC Planning – Applicable Inspections</h2>
+        <button class="btn" id="closeM" type="button">Close</button>
+      </div>
+      <div class="sub">Select inspections that apply to this job. The CCC tracker will show them in recommended order. Scheduling is optional.</div>
+      <hr/>
+      <div class="row space">
+        <button class="btn" id="cccSelectAll" type="button">Select all</button>
+        <button class="btn" id="cccSelectNone" type="button">Clear</button>
+      </div>
+      <div class="list" id="cccTypeList" style="max-height:55vh; overflow:auto; margin-top:10px">
+        ${types.map(t=>`
+          <label class="item" style="display:flex; gap:10px; align-items:center">
+            <input type="checkbox" class="cccTypeChk" value="${escapeHtml(t)}" ${current.has(t)?"checked":""}/>
+            <div style="flex:1">
+              <div class="title">${escapeHtml(t)}</div>
+              <div class="meta">Included in CCC plan</div>
+            </div>
+          </label>
+        `).join("")}
+      </div>
+      <hr/>
+      <div class="row space">
+        <div class="sub"><span id="cccCountLive">${current.size}</span> selected</div>
+        <button class="btn primary" id="cccPlanSave" type="button">Save plan</button>
+      </div>
+    </div>
+  `);
+  $("#closeM").onclick = closeModal;
+
+  function updateCount(){
+    const n = $$(".cccTypeChk").filter(x=>x.checked).length;
+    $("#cccCountLive").textContent = String(n);
+  }
+  $$(".cccTypeChk").forEach(ch=>ch.onchange = updateCount);
+  updateCount();
+
+  $("#cccSelectAll").onclick = ()=>{
+    $$(".cccTypeChk").forEach(ch=>ch.checked = true);
+    updateCount();
+  };
+  $("#cccSelectNone").onclick = ()=>{
+    $$(".cccTypeChk").forEach(ch=>ch.checked = false);
+    updateCount();
+  };
+
+  $("#cccPlanSave").onclick = ()=>{
+    const selected = $$(".cccTypeChk").filter(x=>x.checked).map(x=>x.value);
+    patchProject(p.id, { cccPlanTypes: selected });
+    closeModal();
+    // rerender same project tab
+    navTo("project", { id: p.id, tab: "inspections" });
+    render();
+  };
+}
+
+
 function renderReports(app){
   setHeader("Reports");
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
@@ -3040,7 +4509,28 @@ const total = Object.values(lines).reduce((s,v)=> s + (v.amount||0), 0);
 // ----------------- Settings -----------------
 function renderSettings(app){
   setHeader("Settings");
+  updateAppUpdateStamp();
+
   app.innerHTML = `
+      <div class="card" style="margin-top:12px">
+        <div class="row space">
+          <h3>App refresh</h3>
+          <span class="sub">If updates don’t come through, use this to force the newest GitHub build.</span>
+        </div>
+        <div class="row" style="gap:10px; flex-wrap:wrap">
+        <select class="input" id="projStageFilter" style="min-width:180px">
+          <option value="">All stages</option>
+          ${PROJECT_STAGES.map(s=>`<option value="${s}">${s}</option>`).join("")}
+        </select>
+          <button class="btn" id="btnCheckUpdate" type="button">Check for update</button>
+          <button class="btn danger" id="btnForceRefresh" type="button">Force refresh (update)</button>
+        </div>
+        <div class="smallmuted" style="margin-top:8px">
+          Force refresh clears the PWA cache & service worker but keeps your local data (IndexedDB).
+        </div>
+        <div class="sub" id="appUpdateStamp" style="margin-top:8px">Last app update: —</div>
+      </div>
+
     <div class="grid two">
       <div class="card">
         <div class="h">Google Sync</div>
@@ -3105,7 +4595,18 @@ function renderSettings(app){
       navTo("projects");
     }
   };
-  setTimeout(()=>{ try{ renderDeletedProjectsUI(); }catch(e){} }, 0);
+  setTimeout(()=>{ try{ renderDeletedProjectsUI(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+ }, 0);
+
+  // Settings: update helpers
+  const _bfu = document.getElementById("btnForceRefresh");
+  if(_bfu) _bfu.onclick = ()=>forceRefreshApp();
+  const _bcu = document.getElementById("btnCheckUpdate");
+  if(_bcu) _bcu.onclick = async ()=>{ await checkForUpdate(); alert("Checked for update. If one is available, reload the app."); };
 }
 
 
@@ -3129,13 +4630,28 @@ function loadDemo(){
   });
   const sid = uid();
   state.subbies.unshift({ id:sid, name:"Sparkies Ltd", trade:"Electrician", phone:"0211111111", email:"spark@example.com", notes:"Prefers Fridays", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
-  state.tasks.unshift({ id:uid(), projectId:pid, title:"Book pre-line inspection", details:"Call council", status:"To do", dueDate:new Date(Date.now()+3*86400000).toISOString().slice(0,10), assignedSubbieId:null, photos:[], createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
-  state.diary.unshift({ id:uid(), projectId:pid, date:new Date().toISOString().slice(0,10), summary:"Framing progress in lounge + checked bracing fixings.", hours:"7.5", billable:true, category:"Labour", rate:"", photos:[], createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
-  state.variations.unshift({ id:uid(), projectId:pid, date:new Date().toISOString().slice(0,10), title:"Extra LVL beam", description:"Client requested opening widening; requires LVL + extra labour.", amount:"480", status:"Sent", photos:[], createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
-  state.deliveries.unshift({ id:uid(), projectId:pid, supplier:"PlaceMakers", date:new Date().toISOString().slice(0,10), status:"Expected", items:"Timber pack + fixings", dropPoint:"Driveway", notes:"Call ahead", photos:[], createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
-  state.inspections.unshift({ id:uid(), projectId:pid, type:"Pre-line", date:new Date(Date.now()+2*86400000).toISOString().slice(0,10), result:"Booked", inspector:"", notes:"Ensure smoke alarms locations confirmed", photos:[], createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+  state.tasks.unshift({ id:uid(), projectId:pid, title:"Book pre-line inspection", details:"Call council", status:"To do", dueDate:new Date(Date.now()+3*86400000).toISOString().slice(0,10), assignedSubbieId:null, photos: [],
+    photosTaken: false,
+    photosJson: "[]", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+  state.diary.unshift({ id:uid(), projectId:pid, date:new Date().toISOString().slice(0,10), summary:"Framing progress in lounge + checked bracing fixings.", hours:"7.5", billable:true, category:"Labour", rate:"", photos: [],
+    photosTaken: false,
+    photosJson: "[]", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+  state.variations.unshift({ id:uid(), projectId:pid, date:new Date().toISOString().slice(0,10), title:"Extra LVL beam", description:"Client requested opening widening; requires LVL + extra labour.", amount:"480", status:"Sent", photos: [],
+    photosTaken: false,
+    photosJson: "[]", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+  state.deliveries.unshift({ id:uid(), projectId:pid, supplier:"PlaceMakers", date:new Date().toISOString().slice(0,10), status:"Expected", items:"Timber pack + fixings", dropPoint:"Driveway", notes:"Call ahead", photos: [],
+    photosTaken: false,
+    photosJson: "[]", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+  state.inspections.unshift({ id:uid(), projectId:pid, type:"Pre-line", date:new Date(Date.now()+2*86400000).toISOString().slice(0,10), result:"Booked", inspector:"", notes:"Ensure smoke alarms locations confirmed", photos: [],
+    photosTaken: false,
+    photosJson: "[]", createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
   saveState(state);
   render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
 }
 
 
@@ -3248,10 +4764,465 @@ function mergeById(local = [], remote = []) {
 
 
 
+
+// ===== PHASE A: PIPELINE (Leads) =====
+function leadCard(l){
+  const name = escapeHtml(l.clientName || "Unnamed lead");
+  const addr = escapeHtml(l.address || "No address");
+  const status = escapeHtml(l.status || "New");
+  const jobType = l.jobType ? ` • ${escapeHtml(l.jobType)}` : "";
+  return `
+    <div class="item" data-id="${l.id}">
+      <div class="row space">
+        <div>
+          <div class="title">${name}</div>
+          <div class="meta">${addr}</div>
+          <div class="meta">${status}${jobType}</div>
+        </div>
+        <div class="row">
+          <button class="btn small" data-action="open" data-id="${l.id}" type="button">Open</button>
+          <button class="btn small" data-action="edit" data-id="${l.id}" type="button">Edit</button>
+        </div>
+      </div>
+    </div>
+  
+    <div class="card" style="margin-top:12px">
+      <div class="row space" style="align-items:center; gap:10px; flex-wrap:wrap">
+        <div>
+          <div class="h3">Company modules</div>
+          <div class="sub">Access company-wide registers.</div>
+        </div>
+        <div class="row" style="gap:10px">
+          <button class="btn" id="btnOpenEquipment" type="button">Open Equipment & Fleet</button>
+        </div>
+      </div>
+    </div>
+`;
+}
+
+function renderPreconItemRow(item, idx){
+  const id = `precon_${item.key}`;
+  const checked = item.done ? "checked" : "";
+  const choice = item.kind === "choice"
+    ? `<select class="input" data-precon-choice="${idx}" style="min-height:44px">
+        ${item.choices.map(c=>`<option value="${escapeAttr(c)}" ${c===item.value?"selected":""}>${escapeAttr(c)}</option>`).join("")}
+       </select>`
+    : "";
+  return `
+    <div class="listItem" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px; margin-bottom:10px">
+      <label style="display:flex; align-items:center; gap:10px; flex:1; cursor:pointer">
+        <input type="checkbox" data-precon-check="${idx}" ${checked} style="transform:scale(1.1)"/>
+        <div style="display:flex; flex-direction:column; gap:4px">
+          <div style="font-weight:700">${escapeAttr(item.label)}</div>
+          ${item.kind==="choice" ? `<div class="smallmuted">Answer: <span style="opacity:.9">${escapeAttr(item.value||"Unknown")}</span></div>` : ""}
+        </div>
+      </label>
+      ${choice}
+    </div>
+  `;
+}
+
+function bindLeadPrecon(lead){
+  const host = document.getElementById("preconList");
+  const badge = document.getElementById("preconProgressBadge");
+  if(!host || !badge) return;
+
+  let list = preconChecklistFromLead(lead);
+  // template selector
+  const sel = document.getElementById("preconTemplateSelect");
+  const btnTpl = document.getElementById("preconApplyTemplate");
+  const preconLocked = leadIsConverted(lead);
+  const lockNote = document.getElementById("preconLockedNote");
+  if(lockNote) lockNote.style.display = preconLocked ? "" : "none";
+
+  if(preconLocked){
+    if(sel) sel.disabled = true;
+    if(btnTpl) btnTpl.disabled = true;
+  }
+
+  if(sel){
+    // default selection from lead job type, but don't overwrite user choice
+    sel.value = lead.preconTemplateKey || getLeadJobTypeKey(lead) || "standard_nz";
+  }
+  if(btnTpl && sel){
+    btnTpl.onclick = ()=>{
+      const key = sel.value || "standard_nz";
+      if(!confirm("Apply this template? This will replace the current checklist for this lead.")) return;
+      list = applyPreconTemplateToLead(lead, key);
+      refresh();
+    };
+  }
+
+
+  const refresh = ()=>{
+    host.innerHTML = list.map((it, i)=>renderPreconItemRow(it, i)).join("");
+    const prog = preconProgress(list);
+    badge.textContent = `${prog.done}/${prog.total} (${prog.pct}%)`;
+    // bind
+    
+    if(preconLocked){
+      host.querySelectorAll("input,select,button").forEach(el=>{ 
+        if(el.id==="preconMarkAll" || el.id==="preconReset") return;
+      });
+      host.querySelectorAll("[data-precon-check],[data-precon-choice]").forEach(el=>{ el.disabled = true; });
+    }
+host.querySelectorAll("[data-precon-check]").forEach(el=>{
+      el.onchange = ()=>{
+        const i = Number(el.getAttribute("data-precon-check"));
+        list[i].done = !!el.checked;
+        save();
+        refresh();
+      };
+    });
+    host.querySelectorAll("[data-precon-choice]").forEach(el=>{
+      el.onchange = ()=>{
+        const i = Number(el.getAttribute("data-precon-choice"));
+        list[i].value = el.value;
+        // if user answers, consider it done when not Unknown
+        if(list[i].kind==="choice") list[i].done = (el.value !== "Unknown");
+        save();
+        refresh();
+      };
+    });
+  };
+
+  const save = ()=>{
+    try{
+      // persist back onto lead record (local-only lead store)
+      lead.preconChecklistJson = JSON.stringify(list);
+      if(typeof saveLead==='function'){ saveLead(lead); } else if(typeof updateLead==='function'){ updateLead(lead); }
+    }catch(e){
+      console.warn("precon save failed", e);
+    }
+  };
+
+  const markAll = document.getElementById("preconMarkAll");
+  if(preconLocked){ if(markAll) markAll.disabled=true; }
+
+  if(markAll) markAll.onclick = ()=>{
+    list = list.map(it=>{
+      const c = {...it};
+      c.done = true;
+      if(c.kind==="choice" && (!c.value || c.value==="Unknown")) c.value = "Yes";
+      return c;
+    });
+    save(); refresh();
+  };
+
+  const reset = document.getElementById("preconReset");
+  if(preconLocked){ if(reset) reset.disabled=true; }
+
+  if(reset) reset.onclick = ()=>{
+    list = defaultPreconChecklist();
+    save(); refresh();
+  };
+
+  refresh();
+}
+
+function renderPipeline(app){
+  setHeader("Pipeline");
+  const leads = aliveArr(state.leads).slice().sort((a,b)=> (b.updatedAt||"").localeCompare(a.updatedAt||""));
+  app.innerHTML = `
+    <div class="card">
+      <div class="row space">
+        <h2>Leads</h2>
+        <button class="btn primary" id="newLead" type="button">New Lead</button>
+      </div>
+      <div class="sub">Track enquiries from first contact through to quote and conversion. Leads are local-only for now (sync later).</div>
+      <hr/>
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <select class="input" id="leadStatusFilter" style="min-width:200px">
+          <option value="">All statuses</option>
+          ${LEAD_STATUSES.map(s=>`<option value="${s}">${s}</option>`).join("")}
+        </select>
+        <input class="input" id="leadSearch" placeholder="Search leads (name / address)" style="flex:1;min-width:220px"/>
+      </div>
+      <div class="list" id="leadList">
+        ${leads.length ? leads.map(l=>leadCard(l)).join("") : `<div class="sub">No leads yet. Add your first enquiry.</div>`}
+      </div>
+    </div>
+  `;
+  $("#newLead").onclick = ()=> openLeadForm({});
+  const renderList = (arr)=>{
+    const el=$("#leadList"); if(!el) return;
+    el.innerHTML = arr.length ? arr.map(l=>leadCard(l)).join("") : `<div class="sub">No leads match your filter.</div>`;
+  };
+  const apply = ()=>{
+    const st = $("#leadStatusFilter")?.value || "";
+    const q = ($("#leadSearch")?.value || "").toLowerCase().trim();
+    const all = aliveArr(state.leads).slice().sort((a,b)=> (b.updatedAt||"").localeCompare(a.updatedAt||""));
+    const filtered = all.filter(l=>{
+      const hitsSt = !st || (l.status||"New")===st;
+      const hitsQ = !q || ((l.clientName||"").toLowerCase().includes(q) || (l.address||"").toLowerCase().includes(q));
+      return hitsSt && hitsQ;
+    });
+    renderList(filtered);
+  };
+  if($("#leadStatusFilter")) $("#leadStatusFilter").onchange = apply;
+  if($("#leadSearch")) $("#leadSearch").oninput = apply;
+
+  // delegated actions
+  $("#leadList").onclick = (e)=>{
+    const btn = e.target.closest("button");
+    if(!btn) return;
+    const id = btn.dataset.id;
+    if(btn.dataset.action==="open") return navTo("lead",{id});
+    if(btn.dataset.action==="edit"){
+      const l = state.leads.find(x=>x && x.id===id);
+      if(l) openLeadForm(l);
+    }
+  };
+}
+
+function renderLeadDetail(app, params){
+  const id = params.id;
+  const l = (state.leads||[]).find(x=>x && x.id===id);
+  if(!l){ app.innerHTML = `<div class="card"><div class="sub">Lead not found.</div></div>`; return; }
+  app.innerHTML = `
+    <div class="card">
+      <div class="row space">
+        <div>
+          <h2>${escapeHtml(l.clientName||"Unnamed lead")}</h2>
+          <div class="sub">${escapeHtml(l.status||"New")}</div>
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap">
+          <button class="btn" id="editLead" type="button">Edit</button>
+          <button class="btn primary" id="convertLead" type="button">Convert to job</button>
+          <button class="btn danger" id="deleteLead" type="button">Delete</button>
+        </div>
+      </div>
+      <hr/>
+
+      <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:12px">
+        <button class="btn" id="tabLeadOverview" type="button">Overview</button>
+        <button class="btn" id="tabLeadPrecon" type="button">Precon</button>
+      </div>
+      <div id="leadOverview" style="margin-top:12px">
+      <div class="grid two">
+        <div>
+          <div class="label">Address</div>
+          <div class="meta">${escapeHtml(l.address||"—")}</div>
+          <div style="height:8px"></div>
+          <div class="label">Contact</div>
+          <div class="meta">${escapeHtml(l.phone||"")}${l.email ? ` • ${escapeHtml(l.email)}`:""}</div>
+          <div style="height:8px"></div>
+          <div class="label">Lead source</div>
+          <div class="meta">${escapeHtml(l.leadSource||"—")}</div>
+          <div style="height:8px"></div>
+          <div class="label">Job type</div>
+          <div class="meta">${escapeHtml(l.jobType||"—")}</div>
+          <div style="height:8px"></div>
+          <div class="label">Budget</div>
+          <div class="meta">${escapeHtml(l.budget||"—")}</div>
+        </div>
+        <div>
+          <div class="label">Notes</div>
+          <div class="meta" style="white-space:pre-wrap">${escapeHtml(l.notes||"")}</div>
+          <div style="height:8px"></div>
+          <div class="label">Photos taken</div>
+          <div class="meta">${(l.photosTaken||photosTakenFromJson(l.photosJson)) ? "Yes" : "No"}</div>
+        </div>
+      </div>
+    </div>
+  
+      </div>
+
+      <div class="card" id="preconCard" style="display:none;margin-top:12px">
+        <div class="row space">
+          <h3>Preconstruction checklist</h3>
+          <span class="badge" id="preconProgressBadge">0/0</span>
+        </div>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:12px">
+          <select class="input" id="preconTemplateSelect" style="flex:1; min-width:220px">
+            <option value="standard_nz">Standard NZ Residential</option>
+            <option value="new_build">New Build</option>
+            <option value="renovation">Renovation / Alteration</option>
+            <option value="extension">Extension / Addition</option>
+            <option value="bathroom">Bathroom / Wet Area</option>
+            <option value="deck">Deck / External</option>
+            <option value="re_roof">Re-roof / Roofing</option>
+          </select>
+          <button class="btn" type="button" id="preconApplyTemplate">Apply template</button>
+        </div>
+
+        <div class="sub" style="margin-top:6px">NZ residential preconstruction checklist (editable per lead).</div>
+        <div class="smallmuted" id="preconLockedNote" style="margin-top:6px; display:none">Precon is locked after conversion.</div>
+
+        <div style="margin-top:12px" id="preconList"></div>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:12px">
+          <button class="btn" type="button" id="preconMarkAll">Mark all complete</button>
+          <button class="btn ghost" type="button" id="preconReset">Reset</button>
+        </div>
+        <div class="smallmuted" style="margin-top:8px">This is stored inside the lead as <code>preconChecklistJson</code> (local-only for now).</div>
+      </div>
+`;
+  $("#editLead").onclick = ()=> openLeadForm(l);
+  $("#deleteLead").onclick = ()=>{
+    if(!confirm("Delete this lead?")) return;
+    state.leads = softDeleteById(state.leads, l.id);
+    saveState(state);
+    navTo("pipeline");
+  };
+  $("#convertLead").onclick = ()=> convertLeadToProject(l.id);
+  try{ bindLeadPrecon(l); }catch(e){ console.warn(e); }
+  try{ setLeadTab2(window.__mcbLeadTab || 'overview'); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+}
+
+function openLeadForm(seed={}){
+  const isEdit = !!seed.id;
+  const l = isEdit ? seed : {
+    id: uid(),
+    status: "New",
+    clientName: "",
+    phone: "",
+    email: "",
+    address: "",
+    leadSource: "",
+    jobType: "",
+    budget: "",
+    notes: "",
+    photosTaken: false,
+    photosJson: "[]",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    deletedAt: null
+  };
+  showModal(`
+    <div class="row space">
+      <h2>${isEdit ? "Edit Lead" : "New Lead"}</h2>
+      <button class="btn" id="closeLeadModal" type="button">Close</button>
+    </div>
+    <hr/>
+    <label class="label">Status</label>
+    <select class="input" id="leadStatus">
+      ${LEAD_STATUSES.map(s=>`<option value="${s}" ${l.status===s?"selected":""}>${s}</option>`).join("")}
+    </select>
+
+    <label class="label">Client name</label>
+    <input class="input" id="leadClientName" value="${escapeAttr(l.clientName||"")}" />
+
+    <div class="grid two">
+      <div>
+        <label class="label">Phone</label>
+        <input class="input" id="leadPhone" value="${escapeAttr(l.phone||"")}" />
+      </div>
+      <div>
+        <label class="label">Email</label>
+        <input class="input" id="leadEmail" value="${escapeAttr(l.email||"")}" />
+      </div>
+    </div>
+
+    <label class="label">Address</label>
+    <input class="input" id="leadAddress" value="${escapeAttr(l.address||"")}" placeholder="Site address" />
+
+    <div class="grid two">
+      <div>
+        <label class="label">Lead source</label>
+        <input class="input" id="leadSource" value="${escapeAttr(l.leadSource||"")}" placeholder="Referral, Website, etc." />
+      </div>
+      <div>
+        <label class="label">Job type</label>
+        <input class="input" id="leadJobType" value="${escapeAttr(l.jobType||"")}" placeholder="Renovation, deck, new build…" />
+      </div>
+    </div>
+
+    <label class="label">Budget (optional)</label>
+    <input class="input" id="leadBudget" value="${escapeAttr(l.budget||"")}" placeholder="$" />
+
+    <label class="label">Notes</label>
+    <textarea class="input" id="leadNotes" rows="4">${escapeHtml(l.notes||"")}</textarea>
+
+    <div class="row" style="gap:10px; align-items:center; margin-top:10px">
+      <input type="checkbox" id="leadPhotosTaken" ${ (l.photosTaken||photosTakenFromJson(l.photosJson)) ? "checked":"" } />
+      <label for="leadPhotosTaken" class="label" style="margin:0">Photos taken</label>
+    </div>
+
+    <div class="row" style="gap:10px; margin-top:14px; justify-content:flex-end">
+      <button class="btn" id="cancelLead" type="button">Cancel</button>
+      <button class="btn primary" id="saveLead" type="button">${isEdit ? "Save" : "Create"}</button>
+    </div>
+  `);
+  $("#closeLeadModal").onclick = closeModal;
+  $("#cancelLead").onclick = closeModal;
+  $("#saveLead").onclick = ()=>{
+    const now = new Date().toISOString();
+    const upd = {
+      ...l,
+      status: $("#leadStatus").value,
+      clientName: $("#leadClientName").value.trim(),
+      phone: $("#leadPhone").value.trim(),
+      email: $("#leadEmail").value.trim(),
+      address: $("#leadAddress").value.trim(),
+      leadSource: $("#leadSource").value.trim(),
+      jobType: $("#leadJobType").value.trim(),
+      budget: $("#leadBudget").value.trim(),
+      notes: $("#leadNotes").value,
+      photosTaken: !!$("#leadPhotosTaken").checked,
+      photosJson: ($("#leadPhotosTaken").checked ? "true" : "[]"),
+      updatedAt: now
+    };
+    if(!upd.clientName && !upd.address){
+      alert("Please enter at least a client name or an address.");
+      return;
+    }
+    if(isEdit){
+      state.leads = (state.leads||[]).map(x=> x && x.id===upd.id ? upd : x);
+    } else {
+      state.leads = [...(state.leads||[]), upd];
+    }
+    saveState(state);
+    closeModal();
+    // stay on pipeline
+    if(location.hash.startsWith("#lead")) navTo("lead",{id: upd.id});
+    else render();
+  };
+}
+
+function convertLeadToProject(leadId){
+  const lead = (state.leads||[]).find(x=>x && x.id===leadId);
+  if(!lead) return;
+  if(!confirm("Convert this lead into a job (project)?")) return;
+  const now = new Date().toISOString();
+  const projId = uid();
+  const project = {
+    id: projId,
+    name: (lead.clientName ? `${lead.clientName} - ${lead.jobType||"Job"}` : (lead.jobType||"New Job")).trim(),
+    address: lead.address || "",
+    clientName: lead.clientName || "",
+    clientPhone: lead.phone || "",
+    notes: lead.notes || "",
+    lat: null, lng: null,
+    stage: "Precon",
+    leadId: lead.id,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null
+  };
+  state.projects = [...(state.projects||[]), project];
+  state.leads = (state.leads||[]).map(x=> x && x.id===lead.id ? ({...x, status:"Converted", projectId: projId, updatedAt: now}) : x);
+  saveState(state);
+  closeModal();
+  navTo("project",{id: projId});
+}
+// ===== /PHASE A =====
+
+
 // ===== SOFT DELETE (sync-safe) =====
 function softDeleteById(arr, id){
   const now = new Date().toISOString();
   try{ if(typeof window.render==='function'){ setTimeout(()=>window.render(),0); } }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
   return (arr||[]).map(item => {
     if(item && item.id === id){
       return { ...item, deletedAt: now, updatedAt: now };
@@ -3296,6 +5267,11 @@ function restoreProject(id){
   const now=new Date().toISOString();
   state.projects=state.projects.map(p=>p.id===id?{...p,deletedAt:null,updatedAt:now}:p);
   saveState(state); render(); try{renderDeletedProjectsUI();}catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
 }
 
 /* ===== PHASE1_TASK_FILTERS ===== */
@@ -3477,3 +5453,1141 @@ async function downloadOnlySettings(){
 }
 function toastSuccess(msg){ toast(msg); }
 function toastError(msg){ toast(msg); }
+function getProgrammeTasksForProject(projectId){ return programmeTasksForProject(projectId); }
+
+function renderRemovedProgrammeTasks(projectId){
+  const host = document.getElementById("removedProgrammeList");
+  if(!host) return;
+  try{
+    const tasks = getProgrammeTasksForProject(projectId) || [];
+    const removed = tasks.filter(t=>isProgrammeTaskRemoved(t));
+    if(!removed.length){
+      host.innerHTML = `<div class="sub">None</div>`;
+      return;
+    }
+    host.innerHTML = removed.map(t=>`
+      <div class="listItem" style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px;margin-bottom:10px">
+        <div>
+          <div style="font-weight:700">${escapeHtml(t.name||"Task")}</div>
+          <div class="sub">${escapeHtml(t.phase||"")}</div>
+        </div>
+        <button class="btn ghost sm" type="button" data-prog-restore="${escapeAttr(t.id)}" data-prog-project="${escapeAttr(projectId)}">Restore</button>
+      </div>
+    `).join("");
+  }catch(e){
+    host.innerHTML = `<div class="sub">Unable to load removed tasks</div>`;
+  }
+}
+
+document.addEventListener("click", (ev)=>{
+  const btn = ev.target && (ev.target.closest ? ev.target.closest("[data-prog-remove],[data-prog-restore]") : null);
+  if(!btn) return;
+  ev.preventDefault();
+  const id = btn.getAttribute("data-prog-remove") || btn.getAttribute("data-prog-restore");
+  const projectId = btn.getAttribute("data-prog-project");
+  if(!id || !projectId) return;
+  try{
+    const tasks = getProgrammeTasksForProject(projectId) || [];
+    const task = tasks.find(x=>String(x.id)===String(id));
+    if(!task) return;
+    if(btn.hasAttribute("data-prog-remove")){
+      if(!confirm("Remove this programme task from this job? You can restore it later.")) return;
+      markProgrammeTaskRemoved(task, true);
+    }else{
+      markProgrammeTaskRemoved(task, false);
+    }
+    saveProgrammeTasksForProject(projectId, tasks);
+    // refresh current view
+    refreshProgrammeTab(projectId);
+    renderRemovedProgrammeTasks(projectId);
+  }catch(e){
+    console.warn(e);
+    alert("Could not update programme task.");
+  }
+});
+
+function refreshProgrammeTab(projectId){
+  try{
+    const r = (typeof parseRoute==="function") ? parseRoute() : {path:"", params:{}};
+    if(r.path!=="project") return;
+    if(String((r.params||{}).id)!==String(projectId)) return;
+    if(String((r.params||{}).tab||"overview")!=="programme") return;
+    const p = projectById(projectId);
+    const wrap = document.getElementById("tabContent");
+    if(!p || !wrap) return;
+    wrap.innerHTML = projectProgramme(p);
+    bindProjectTabEvents(p, "programme");
+    renderRemovedProgrammeTasks(projectId);
+  }catch(e){ console.warn(e); }
+}
+
+
+try{ localStorage.setItem("mcb_last_update_applied","2026-01-22T09:06:55.786767"); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+function updateAppUpdateStamp(){
+  try{
+    const el = document.getElementById("appUpdateStamp");
+    if(!el) return;
+    const iso = localStorage.getItem("mcb_app_last_update") || "";
+    el.textContent = "Last app update: " + (iso ? fmtNZDateTime(iso) : "—") + "  •  Build: " + BUILD_ID;
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
+function equipmentById(id){ return aliveArr(state.equipment).find(e=>String(e.id)===String(id)); }
+function equipmentLogsFor(id){ return aliveArr(state.equipmentLogs).filter(l=>String(l.equipmentId)===String(id) && !l.deletedAt).sort((a,b)=>(b.date||"").localeCompare(a.date||"")); }
+function upsertEquipment(e){
+  state.equipment = aliveArr(state.equipment);
+  const idx = state.equipment.findIndex(x=>String(x.id)===String(e.id));
+  if(idx>=0) state.equipment[idx]=e; else state.equipment.unshift(e);
+  saveState(state);
+}
+function softDeleteEquipment(id){
+  const e = equipmentById(id);
+  if(!e) return;
+  e.deletedAt = new Date().toISOString();
+  upsertEquipment(e);
+}
+function upsertEquipmentLog(l){
+  state.equipmentLogs = aliveArr(state.equipmentLogs);
+  const idx = state.equipmentLogs.findIndex(x=>String(x.id)===String(l.id));
+  if(idx>=0) state.equipmentLogs[idx]=l; else state.equipmentLogs.unshift(l);
+  saveState(state);
+}
+function softDeleteEquipmentLog(id){
+  const l = aliveArr(state.equipmentLogs).find(x=>String(x.id)===String(id));
+  if(!l) return;
+  l.deletedAt = new Date().toISOString();
+  upsertEquipmentLog(l);
+}
+function fleetStatusBadges(e){
+  const today = new Date();
+  const soonDays = 30;
+  const parse = (s)=>{ try{ return s ? new Date(s) : null; }catch(e){ return null; } };
+  const badges = [];
+  const check = (label, dateStr)=>{
+    const d = parse(dateStr);
+    if(!d) return;
+    const diff = Math.ceil((d - today)/(1000*60*60*24));
+    if(diff < 0) badges.push(`<span class="badge danger">${label} overdue</span>`);
+    else if(diff <= soonDays) badges.push(`<span class="badge warn">${label} ${diff}d</span>`);
+    else badges.push(`<span class="badge">${label} ok</span>`);
+  };
+  check("Service", e.nextServiceDate);
+  check("WOF", e.wofExpiry);
+  check("Reg", e.regExpiry);
+  return badges.join(" ");
+}
+
+function fmtNZDateTime(iso){
+  try{
+    const d = new Date(iso);
+    const pad = (n)=> String(n).padStart(2,"0");
+    return `${pad(d.getDate())}/${pad(d.getMonth()+1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }catch(e){ return iso || "—"; }
+}
+
+// Ensure equipment tables exist
+try{ state.equipment = aliveArr(state.equipment); state.equipmentLogs = aliveArr(state.equipmentLogs); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+
+
+
+
+
+function equipmentFormModal(e){
+  const isNew = !e;
+  const eq = e ? {...e} : { id: uid(), status:"active", name:"", type:"", assetTag:"", projectId:"", locationText:"", notes:"", nextServiceDate:"", wofExpiry:"", regExpiry:"" };
+  const projs = aliveArr(state.projects).filter(p=>!p.deletedAt).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const fmtIn = (s)=> (s && String(s).length>=10) ? String(s).slice(0,10) : "";
+  return `
+  <div class="modal">
+    <div class="modalCard">
+      <div class="row space" style="align-items:center">
+        <div>
+          <div class="h2">${isNew?"Add equipment":"Edit equipment"}</div>
+          <div class="sub">Track location + servicing/WOF/registration.</div>
+        </div>
+        <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+      </div>
+
+      <div class="grid2" style="margin-top:14px">
+        <div>
+          <label class="label">Name</label>
+          <input class="input" id="eqName" value="${escapeAttr(eq.name)}" placeholder="e.g. Hilux Ute, Makita Kit, Mixer" />
+        </div>
+        <div>
+          <label class="label">Type</label>
+          <input class="input" id="eqType" value="${escapeAttr(eq.type)}" placeholder="Vehicle / Tool / Plant" />
+        </div>
+        <div>
+          <label class="label">Asset tag / plate</label>
+          <input class="input" id="eqAsset" value="${escapeAttr(eq.assetTag)}" placeholder="e.g. MCB-012 or ABC123" />
+        </div>
+        <div>
+          <label class="label">Status</label>
+          <select class="input" id="eqStatus">
+            <option value="active" ${eq.status==="active"?"selected":""}>Active</option>
+            <option value="maintenance" ${eq.status==="maintenance"?"selected":""}>Maintenance</option>
+            <option value="retired" ${eq.status==="retired"?"selected":""}>Retired</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="h3">Location</div>
+        <div class="grid2" style="margin-top:10px">
+          <div>
+            <label class="label">Assigned site (optional)</label>
+            <select class="input" id="eqProject">
+              <option value="">— Not linked to a site —</option>
+              ${projs.map(p=>`<option value="${escapeAttr(p.id)}" ${String(eq.projectId)===String(p.id)?"selected":""}>${escapeHtml(p.name||"Project")} • ${escapeHtml(p.address||"")}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <label class="label">Location note (optional)</label>
+            <input class="input" id="eqLocText" value="${escapeAttr(eq.locationText||"")}" placeholder="e.g. Yard, Workshop, With sparky" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="h3">Fleet compliance</div>
+        <div class="grid3" style="margin-top:10px">
+          <div>
+            <label class="label">Service due</label>
+            <input class="input" id="eqServiceDue" type="date" value="${escapeAttr(fmtIn(eq.nextServiceDate))}" />
+          </div>
+          <div>
+            <label class="label">WOF expiry</label>
+            <input class="input" id="eqWof" type="date" value="${escapeAttr(fmtIn(eq.wofExpiry))}" />
+          </div>
+          <div>
+            <label class="label">Registration expiry</label>
+            <input class="input" id="eqReg" type="date" value="${escapeAttr(fmtIn(eq.regExpiry))}" />
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:14px">
+        <label class="label">Fleet notes</label>
+        <textarea class="input" id="eqNotes" rows="4" placeholder="Tyres, upcoming repairs, service history notes…">${escapeHtml(eq.notes||"")}</textarea>
+      </div>
+
+      <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+        <button class="btn ghost" id="cancelModalBtn" type="button">Cancel</button>
+        <button class="btn" id="saveEqBtn" type="button">${isNew?"Create":"Save"}</button>
+      </div>
+
+      <div class="sub" style="margin-top:10px; opacity:.8">Tip: You can log services/repairs inside the equipment record after saving.</div>
+    </div>
+  </div>`;
+}
+function equipmentViewModal(eqId){
+  const e = equipmentById(eqId);
+  if(!e) return "";
+  const logs = equipmentLogsFor(eqId);
+  const fmt = (s)=> s ? String(s).slice(0,10).split("-").reverse().join("/") : "—";
+  const proj = e.projectId ? projectById(e.projectId) : null;
+  const loc = proj ? `Site: ${proj.name} (${proj.address||""})` : (e.locationText||"—");
+  return `
+  <div class="modal">
+    <div class="modalCard">
+      <div class="row space" style="align-items:center">
+        <div>
+          <div class="h2">${escapeHtml(e.name||"Equipment")}</div>
+          <div class="sub">${escapeHtml(e.type||"")}${e.assetTag?` • ${escapeHtml(e.assetTag)}`:""} • Status: <b>${escapeHtml(e.status||"active")}</b></div>
+        </div>
+        <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="row space" style="align-items:center">
+          <div class="h3">Overview</div>
+          <div class="row" style="gap:8px">${fleetStatusBadges(e)}</div>
+        </div>
+        <div class="sub" style="margin-top:8px"><b>Location:</b> ${escapeHtml(loc)}</div>
+        <div class="sub" style="margin-top:6px">Service due: <b>${fmt(e.nextServiceDate)}</b> • WOF: <b>${fmt(e.wofExpiry)}</b> • Reg: <b>${fmt(e.regExpiry)}</b></div>
+        ${e.notes?`<div class="sub" style="margin-top:8px">${escapeHtml(e.notes)}</div>`:""}
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="row space" style="align-items:center">
+          <div class="h3">Maintenance log</div>
+          <button class="btn ghost sm" type="button" data-eq-addlog="${escapeAttr(eqId)}">Add log</button>
+        </div>
+        ${logs.length ? logs.map(l=>`
+          <div class="listItem" style="margin-top:10px">
+            <div class="row space" style="gap:10px; flex-wrap:wrap">
+              <div>
+                <div style="font-weight:800">${escapeHtml(l.kind||"Log")}</div>
+                <div class="sub">${fmt(l.date)}${l.cost?` • $${escapeHtml(l.cost)}`:""}</div>
+                ${l.notes?`<div class="sub" style="margin-top:6px">${escapeHtml(l.notes)}</div>`:""}
+              </div>
+              <div class="row" style="gap:8px">
+                <button class="btn ghost sm" type="button" data-eq-editlog="${escapeAttr(l.id)}">Edit</button>
+                <button class="btn ghost sm" type="button" data-eq-dellog="${escapeAttr(l.id)}">Delete</button>
+              </div>
+            </div>
+          </div>
+        `).join("") : `<div class="sub" style="margin-top:10px">No log entries yet.</div>`}
+      </div>
+
+      <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+        <button class="btn ghost" id="cancelModalBtn" type="button">Close</button>
+        <button class="btn" type="button" data-eq-edit="${escapeAttr(eqId)}">Edit</button>
+      </div>
+    </div>
+  </div>`;
+}
+function equipmentLogModal(equipmentId, logId){
+  const existing = logId ? aliveArr(state.equipmentLogs).find(x=>String(x.id)===String(logId)) : null;
+  const l = existing ? {...existing} : { id: uid(), equipmentId, date: new Date().toISOString().slice(0,10), kind:"Service", cost:"", notes:"" };
+  return `
+  <div class="modal">
+    <div class="modalCard">
+      <div class="row space" style="align-items:center">
+        <div>
+          <div class="h2">${existing?"Edit log":"Add log"}</div>
+          <div class="sub">Record servicing, repairs, WOF/reg actions.</div>
+        </div>
+        <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+      </div>
+
+      <div class="grid3" style="margin-top:14px">
+        <div>
+          <label class="label">Date</label>
+          <input class="input" id="eqLogDate" type="date" value="${escapeAttr(String(l.date).slice(0,10))}" />
+        </div>
+        <div>
+          <label class="label">Type</label>
+          <select class="input" id="eqLogKind">
+            ${["Service","Repair","WOF","Registration","Tyres","Other"].map(k=>`<option value="${k}" ${l.kind===k?"selected":""}>${k}</option>`).join("")}
+          </select>
+        </div>
+        <div>
+          <label class="label">Cost (optional)</label>
+          <input class="input" id="eqLogCost" value="${escapeAttr(l.cost||"")}" placeholder="e.g. 320" />
+        </div>
+      </div>
+      <div style="margin-top:12px">
+        <label class="label">Notes</label>
+        <textarea class="input" id="eqLogNotes" rows="4" placeholder="What was done, where, who…">${escapeHtml(l.notes||"")}</textarea>
+      </div>
+
+      <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+        <button class="btn ghost" id="cancelModalBtn" type="button">Cancel</button>
+        <button class="btn" id="saveEqLogBtn" type="button">${existing?"Save":"Add"}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+
+
+function bindEquipmentEvents(){
+  state.ui = state.ui || {};
+  const q = document.getElementById("equipmentSearch");
+  const st = document.getElementById("equipmentStatus");
+  const add = document.getElementById("btnAddEquipment");
+  if(q){
+    q.oninput = ()=>{ state.ui.equipmentQuery = q.value; saveState(state); document.getElementById("app").innerHTML = renderEquipment(); bindEquipmentEvents(); };
+  }
+  if(st){
+    st.onchange = ()=>{ state.ui.equipmentStatus = st.value; saveState(state); document.getElementById("app").innerHTML = renderEquipment(); bindEquipmentEvents(); };
+  }
+  if(add){
+    add.onclick = ()=>{ openModal(equipmentFormModal(null)); bindEquipmentModal(null); };
+  }
+}
+function bindEquipmentModal(eqId){
+  const existing = eqId ? equipmentById(eqId) : null;
+  const saveBtn = document.getElementById("saveEqBtn");
+  if(saveBtn){
+    saveBtn.onclick = ()=>{
+      const e = existing ? {...existing} : { id: uid(), status:"active" };
+      e.name = (document.getElementById("eqName").value||"").trim();
+      e.type = (document.getElementById("eqType").value||"").trim();
+      e.assetTag = (document.getElementById("eqAsset").value||"").trim();
+      e.status = document.getElementById("eqStatus").value;
+      e.projectId = document.getElementById("eqProject").value || "";
+      e.locationText = (document.getElementById("eqLocText").value||"").trim();
+      e.nextServiceDate = document.getElementById("eqServiceDue").value || "";
+      e.wofExpiry = document.getElementById("eqWof").value || "";
+      e.regExpiry = document.getElementById("eqReg").value || "";
+      e.notes = (document.getElementById("eqNotes").value||"").trim();
+      if(!e.name){
+        alert("Please enter a name.");
+        return;
+      }
+      upsertEquipment(e);
+      closeModal();
+      requestRender();
+      // re-render equipment tab if visible
+      try{
+        const r = parseRoute();
+        if(r.path==="equipment"){
+          document.getElementById("app").innerHTML = renderEquipment();
+          bindEquipmentEvents();
+        }
+      }catch(err){}
+    };
+  }
+}
+
+
+document.addEventListener("click", (ev)=>{
+  const btn = ev.target && ev.target.closest ? ev.target.closest("[data-tab]") : null;
+  if(!btn) return;
+  const tab = btn.getAttribute("data-tab");
+  if(tab==="equipment"){
+    location.hash = "#/equipment";
+  }
+});
+
+
+
+function fleetById(id){ return aliveArr(state.fleet).find(v=>String(v.id)===String(id)); }
+function upsertFleet(v){
+  state.fleet = aliveArr(state.fleet);
+  const idx = state.fleet.findIndex(x=>String(x.id)===String(v.id));
+  if(idx>=0) state.fleet[idx]=v; else state.fleet.unshift(v);
+  saveState(state);
+}
+function softDeleteFleet(id){
+  const v = fleetById(id);
+  if(!v) return;
+  v.deletedAt = new Date().toISOString();
+  upsertFleet(v);
+}
+
+
+
+
+
+function migrateFleetEquipmentSplit(){
+  try{
+    state.equipment = aliveArr(state.equipment);
+    state.equipmentLogs = aliveArr(state.equipmentLogs);
+    state.fleet = aliveArr(state.fleet);
+    state.fleetLogs = aliveArr(state.fleetLogs);
+    if(state.fleet.length>0) return;
+    const eq = state.equipment;
+    const newEquip = [];
+    const newFleet = [];
+    for(const e of eq){
+      const hasCompliance = !!(e.wofExpiry || e.regExpiry || e.nextServiceDate);
+      const type = String(e.type||e.category||"").toLowerCase();
+      const isVehicle = ["vehicle","ute","van","truck","trailer"].some(k=>type.includes(k));
+      if(hasCompliance || isVehicle){
+        newFleet.push({
+          id:e.id, status:e.status||"active", name:e.name||"", vehicleType:e.type||e.category||"",
+          plate:e.assetTag||e.plate||"", projectId:e.projectId||"", locationText:e.locationText||"",
+          notes:e.notes||"", nextServiceDate:e.nextServiceDate||"", wofExpiry:e.wofExpiry||"", regExpiry:e.regExpiry||"",
+          odometerKm:e.odometerKm||"", deletedAt:e.deletedAt||""
+        });
+      } else {
+        newEquip.push({
+          id:e.id, status:e.status||"active", name:e.name||"", category:e.type||e.category||"",
+          assetTag:e.assetTag||"", projectId:e.projectId||"", locationText:e.locationText||"",
+          notes:e.notes||"", testTagDue:e.testTagDue||"", deletedAt:e.deletedAt||""
+        });
+      }
+    }
+    state.fleet = newFleet;
+    state.equipment = newEquip;
+    saveState(state);
+  }catch(e){ console.warn("split migrate failed", e); }
+}
+try{ migrateFleetEquipmentSplit(); }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+
+
+
+
+
+function renderFleet(){
+  const items = aliveArr(state.fleet).filter(v=>!v.deletedAt);
+  const q = (state.ui && state.ui.fleetQuery) ? String(state.ui.fleetQuery).toLowerCase() : "";
+  const statusFilter = (state.ui && state.ui.fleetStatus) ? state.ui.fleetStatus : "active";
+  const filtered = items.filter(v=>{
+    const st = (v.status||"active");
+    if(statusFilter==="active" && st!=="active") return false;
+    if(statusFilter==="all") return true;
+    if(statusFilter==="retired" && st!=="retired") return false;
+    if(statusFilter==="maintenance" && st!=="maintenance") return false;
+    return true;
+  }).filter(v=>{
+    if(!q) return true;
+    const hay = `${v.name||""} ${v.vehicleType||""} ${v.plate||""} ${v.locationText||""}`.toLowerCase();
+    return hay.includes(q);
+  }).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const projMap = new Map(aliveArr(state.projects).map(p=>[String(p.id), p]));
+  const fmt = (s)=> s ? String(s).slice(0,10).split("-").reverse().join("/") : "—";
+  const badge = (label, dateStr)=>{
+    if(!dateStr) return `<span class="badge">${label} —</span>`;
+    const d=new Date(dateStr);
+    const diff = Math.ceil((d - new Date())/(1000*60*60*24));
+    if(diff<0) return `<span class="badge danger">${label} overdue</span>`;
+    if(diff<=30) return `<span class="badge warn">${label} ${diff}d</span>`;
+    return `<span class="badge">${label} ok</span>`;
+  };
+  return `
+  <div class="page">
+    <div class="pageHeader">
+      <div>
+        <div class="h1">Fleet</div>
+        <div class="sub">Vehicles & compliance (WOF/COF, rego, servicing, odometer).</div>
+      </div>
+      <div class="row" style="gap:10px">
+        <button class="btn" id="btnAddFleet" type="button">Add vehicle</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row" style="gap:10px; flex-wrap:wrap">
+        <input class="input" id="fleetSearch" placeholder="Search fleet…" value="${escapeAttr(q)}" style="flex:1; min-width:220px" />
+        <select class="input" id="fleetStatus" style="max-width:180px">
+          <option value="active" ${statusFilter==="active"?"selected":""}>Active</option>
+          <option value="maintenance" ${statusFilter==="maintenance"?"selected":""}>Maintenance</option>
+          <option value="retired" ${statusFilter==="retired"?"selected":""}>Retired</option>
+          <option value="all" ${statusFilter==="all"?"selected":""}>All</option>
+        </select>
+      </div>
+    </div>
+    <div class="list">
+      ${filtered.length ? filtered.map(v=>{
+        const proj = v.projectId ? projMap.get(String(v.projectId)) : null;
+        const loc = proj ? `Site: ${escapeHtml(proj.name)} (${escapeHtml(proj.address||"")})` : (v.locationText ? escapeHtml(v.locationText) : "—");
+        return `
+        <div class="listItem">
+          <div class="row space" style="align-items:flex-start; gap:12px; flex-wrap:wrap">
+            <div style="min-width:220px">
+              <div style="font-weight:800; font-size:1.05rem">${escapeHtml(v.name||"Unnamed vehicle")}</div>
+              <div class="sub">${escapeHtml(v.vehicleType||"")}${v.plate?` • ${escapeHtml(v.plate)}`:""}</div>
+              <div class="sub" style="margin-top:6px"><b>Location:</b> ${loc}</div>
+            </div>
+            <div style="flex:1; min-width:240px">
+              <div class="row" style="gap:8px; flex-wrap:wrap">
+                ${badge("Service", v.nextServiceDate)}
+                ${badge("WOF", v.wofExpiry)}
+                ${badge("Reg", v.regExpiry)}
+              </div>
+              <div class="sub" style="margin-top:6px">
+                Service due: <b>${fmt(v.nextServiceDate)}</b> • WOF: <b>${fmt(v.wofExpiry)}</b> • Reg: <b>${fmt(v.regExpiry)}</b>
+                ${v.odometerKm?` • Odo: <b>${escapeHtml(v.odometerKm)}km</b>`:""}
+              </div>
+            </div>
+            <div class="row" style="gap:8px; align-items:center">
+              <button class="btn ghost sm" type="button" data-fleet-edit="${escapeAttr(v.id)}">Edit</button>
+              
+            </div>
+          </div>
+        </div>`;
+      }).join("") : `<div class="card"><div class="sub">No fleet yet. Tap <b>Add vehicle</b> to start your fleet register.</div></div>`}
+    </div>
+  </div>`;
+}
+
+
+
+function renderEquipment(){
+  const items = aliveArr(state.equipment).filter(e=>!e.deletedAt);
+  const q = (state.ui && state.ui.equipQuery) ? String(state.ui.equipQuery).toLowerCase() : "";
+  const statusFilter = (state.ui && state.ui.equipStatus) ? state.ui.equipStatus : "active";
+  const filtered = items.filter(e=>{
+    const st = (e.status||"active");
+    if(statusFilter==="active" && st!=="active") return false;
+    if(statusFilter==="all") return true;
+    if(statusFilter==="retired" && st!=="retired") return false;
+    if(statusFilter==="maintenance" && st!=="maintenance") return false;
+    return true;
+  }).filter(e=>{
+    if(!q) return true;
+    const hay = `${e.name||""} ${e.category||""} ${e.assetTag||""} ${e.locationText||""}`.toLowerCase();
+    return hay.includes(q);
+  }).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const projMap = new Map(aliveArr(state.projects).map(p=>[String(p.id), p]));
+  const fmt = (s)=> s ? String(s).slice(0,10).split("-").reverse().join("/") : "—";
+  const badgeTT = (dateStr)=>{
+    if(!dateStr) return `<span class="badge">Test & Tag —</span>`;
+    const d=new Date(dateStr);
+    const diff = Math.ceil((d - new Date())/(1000*60*60*24));
+    if(diff<0) return `<span class="badge danger">T&T overdue</span>`;
+    if(diff<=30) return `<span class="badge warn">T&T ${diff}d</span>`;
+    return `<span class="badge">T&T ok</span>`;
+  };
+  return `
+  <div class="page">
+    <div class="pageHeader">
+      <div>
+        <div class="h1">Equipment</div>
+        <div class="sub">Tools, plant & assets (location, assignment, test & tag).</div>
+      </div>
+      <div class="row" style="gap:10px">
+        <button class="btn" id="btnAddEquip" type="button">Add equipment</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row" style="gap:10px; flex-wrap:wrap">
+        <input class="input" id="equipSearch" placeholder="Search equipment…" value="${escapeAttr(q)}" style="flex:1; min-width:220px" />
+        <select class="input" id="equipStatus" style="max-width:180px">
+          <option value="active" ${statusFilter==="active"?"selected":""}>Active</option>
+          <option value="maintenance" ${statusFilter==="maintenance"?"selected":""}>Maintenance</option>
+          <option value="retired" ${statusFilter==="retired"?"selected":""}>Retired</option>
+          <option value="all" ${statusFilter==="all"?"selected":""}>All</option>
+        </select>
+      </div>
+    </div>
+    <div class="list">
+      ${filtered.length ? filtered.map(e=>{
+        const proj = e.projectId ? projMap.get(String(e.projectId)) : null;
+        const loc = proj ? `Site: ${escapeHtml(proj.name)} (${escapeHtml(proj.address||"")})` : (e.locationText ? escapeHtml(e.locationText) : "—");
+        return `
+        <div class="listItem">
+          <div class="row space" style="align-items:flex-start; gap:12px; flex-wrap:wrap">
+            <div style="min-width:220px">
+              <div style="font-weight:800; font-size:1.05rem">${escapeHtml(e.name||"Unnamed equipment")}</div>
+              <div class="sub">${escapeHtml(e.category||"")}${e.assetTag?` • ${escapeHtml(e.assetTag)}`:""}</div>
+              <div class="sub" style="margin-top:6px"><b>Location:</b> ${loc}</div>
+            </div>
+            <div style="flex:1; min-width:240px">
+              <div class="row" style="gap:8px; flex-wrap:wrap">${badgeTT(e.testTagDue)}</div>
+              <div class="sub" style="margin-top:6px">Test & Tag due: <b>${fmt(e.testTagDue)}</b></div>
+            </div>
+            <div class="row" style="gap:8px; align-items:center">
+              <button class="btn ghost sm" type="button" data-equip-edit="${escapeAttr(e.id)}">Edit</button>
+              
+            </div>
+          </div>
+        </div>`;
+      }).join("") : `<div class="card"><div class="sub">No equipment yet. Tap <b>Add equipment</b> to start your asset register.</div></div>`}
+    </div>
+  </div>`;
+}
+
+
+
+function fleetFormModal(v){
+  const isNew = !v;
+  const veh = v ? {...v} : { id: uid(), status:"active", name:"", vehicleType:"", plate:"", projectId:"", locationText:"", notes:"", nextServiceDate:"", wofExpiry:"", regExpiry:"", odometerKm:"" };
+  const projs = aliveArr(state.projects).filter(p=>!p.deletedAt).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const fmtIn = (s)=> (s && String(s).length>=10) ? String(s).slice(0,10) : "";
+  return `
+  <div class="modal"><div class="modalCard">
+    <div class="row space" style="align-items:center">
+      <div><div class="h2">${isNew?"Add vehicle":"Edit vehicle"}</div><div class="sub">Fleet compliance + servicing.</div></div>
+      <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+    </div>
+    <div class="grid2" style="margin-top:14px">
+      <div><label class="label">Name</label><input class="input" id="fleetName" value="${escapeAttr(veh.name)}" placeholder="e.g. Hilux Ute" /></div>
+      <div><label class="label">Type</label><input class="input" id="fleetType" value="${escapeAttr(veh.vehicleType)}" placeholder="Ute / Van / Truck / Trailer" /></div>
+      <div><label class="label">Plate / Identifier</label><input class="input" id="fleetPlate" value="${escapeAttr(veh.plate)}" placeholder="e.g. ABC123" /></div>
+      <div><label class="label">Status</label>
+        <select class="input" id="fleetStatusIn">
+          <option value="active" ${veh.status==="active"?"selected":""}>Active</option>
+          <option value="maintenance" ${veh.status==="maintenance"?"selected":""}>Maintenance</option>
+          <option value="retired" ${veh.status==="retired"?"selected":""}>Retired</option>
+        </select>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="h3">Location</div>
+      <div class="grid2" style="margin-top:10px">
+        <div><label class="label">Assigned site (optional)</label>
+          <select class="input" id="fleetProject">
+            <option value="">— Not linked to a site —</option>
+            ${projs.map(p=>`<option value="${escapeAttr(p.id)}" ${String(veh.projectId)===String(p.id)?"selected":""}>${escapeHtml(p.name||"Project")} • ${escapeHtml(p.address||"")}</option>`).join("")}
+          </select>
+        </div>
+        <div><label class="label">Location note (optional)</label><input class="input" id="fleetLocText" value="${escapeAttr(veh.locationText||"")}" placeholder="e.g. Yard / With foreman" /></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="h3">Compliance</div>
+      <div class="grid3" style="margin-top:10px">
+        <div><label class="label">Service due</label><input class="input" id="fleetServiceDue" type="date" value="${escapeAttr(fmtIn(veh.nextServiceDate))}" /></div>
+        <div><label class="label">WOF/COF expiry</label><input class="input" id="fleetWof" type="date" value="${escapeAttr(fmtIn(veh.wofExpiry))}" /></div>
+        <div><label class="label">Registration expiry</label><input class="input" id="fleetReg" type="date" value="${escapeAttr(fmtIn(veh.regExpiry))}" /></div>
+      </div>
+      <div style="margin-top:10px"><label class="label">Odometer (km)</label><input class="input" id="fleetOdo" value="${escapeAttr(veh.odometerKm||"")}" placeholder="e.g. 128000" /></div>
+    </div>
+    <div style="margin-top:14px"><label class="label">Notes</label><textarea class="input" id="fleetNotes" rows="4">${escapeHtml(veh.notes||"")}</textarea></div>
+    <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+      <button class="btn ghost" id="cancelModalBtn" type="button">Cancel</button>
+      <button class="btn ghost" id="deleteFleetBtn" type="button" style="${isNew?'display:none':''}">Delete</button>
+      <button class="btn" id="saveFleetBtn" type="button">${isNew?"Create":"Save"}</button>
+    </div>
+  </div></div>`;
+}
+function equipmentFormModal(e){
+  const isNew = !e;
+  const eq = e ? {...e} : { id: uid(), status:"active", name:"", category:"", assetTag:"", projectId:"", locationText:"", notes:"", testTagDue:"" };
+  const projs = aliveArr(state.projects).filter(p=>!p.deletedAt).sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const fmtIn = (s)=> (s && String(s).length>=10) ? String(s).slice(0,10) : "";
+  return `
+  <div class="modal"><div class="modalCard">
+    <div class="row space" style="align-items:center">
+      <div><div class="h2">${isNew?"Add equipment":"Edit equipment"}</div><div class="sub">Asset tracking + test & tag.</div></div>
+      <button class="iconBtn" id="closeModalBtn" type="button">✕</button>
+    </div>
+    <div class="grid2" style="margin-top:14px">
+      <div><label class="label">Name</label><input class="input" id="equipNameIn" value="${escapeAttr(eq.name)}" placeholder="e.g. Laser level" /></div>
+      <div><label class="label">Category</label><input class="input" id="equipCat" value="${escapeAttr(eq.category)}" placeholder="Tool / Plant / Safety gear" /></div>
+      <div><label class="label">Asset tag</label><input class="input" id="equipTag" value="${escapeAttr(eq.assetTag)}" placeholder="e.g. MCB-TOOL-14" /></div>
+      <div><label class="label">Status</label>
+        <select class="input" id="equipStatusIn">
+          <option value="active" ${eq.status==="active"?"selected":""}>Active</option>
+          <option value="maintenance" ${eq.status==="maintenance"?"selected":""}>Maintenance</option>
+          <option value="retired" ${eq.status==="retired"?"selected":""}>Retired</option>
+        </select>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="h3">Location</div>
+      <div class="grid2" style="margin-top:10px">
+        <div><label class="label">Assigned site (optional)</label>
+          <select class="input" id="equipProject">
+            <option value="">— Not linked to a site —</option>
+            ${projs.map(p=>`<option value="${escapeAttr(p.id)}" ${String(eq.projectId)===String(p.id)?"selected":""}>${escapeHtml(p.name||"Project")} • ${escapeHtml(p.address||"")}</option>`).join("")}
+          </select>
+        </div>
+        <div><label class="label">Location note (optional)</label><input class="input" id="equipLocText" value="${escapeAttr(eq.locationText||"")}" placeholder="e.g. In container / With apprentice" /></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px">
+      <div class="h3">Compliance</div>
+      <div class="grid2" style="margin-top:10px">
+        <div><label class="label">Test & Tag due</label><input class="input" id="equipTT" type="date" value="${escapeAttr(fmtIn(eq.testTagDue))}" /></div>
+        <div class="sub" style="align-self:end; opacity:.8">Optional for non-electrical gear.</div>
+      </div>
+    </div>
+    <div style="margin-top:14px"><label class="label">Notes</label><textarea class="input" id="equipNotes" rows="4">${escapeHtml(eq.notes||"")}</textarea></div>
+    <div class="row" style="justify-content:flex-end; gap:10px; margin-top:16px">
+      <button class="btn ghost" id="cancelModalBtn" type="button">Cancel</button>
+      <button class="btn ghost" id="deleteEquipBtn" type="button" style="${isNew?'display:none':''}">Delete</button>
+      <button class="btn" id="saveEquipBtn" type="button">${isNew?"Create":"Save"}</button>
+    </div>
+  </div></div>`;
+}
+
+
+
+
+
+function bindFleetEvents(){
+  state.ui = state.ui || {};
+  const q = document.getElementById("fleetSearch");
+  const st = document.getElementById("fleetStatus");
+  const add = document.getElementById("btnAddFleet");
+  if(q){
+    q.oninput = ()=>{ state.ui.fleetQuery = q.value; saveState(state); requestRender(); };
+  }
+  if(st){
+    st.onchange = ()=>{ state.ui.fleetStatus = st.value; saveState(state); requestRender(); };
+  }
+  if(add){
+    add.onclick = ()=>{ openModal(fleetFormModal(null)); bindFleetModal(null); };
+  }
+}
+function bindFleetModal(id){
+  const existing = id ? fleetById(id) : null;
+  const btn = document.getElementById("saveFleetBtn");
+  if(btn){
+    btn.onclick = ()=>{
+      const v = existing ? {...existing} : { id: uid(), status:"active" };
+      v.name = (document.getElementById("fleetName").value||"").trim();
+      v.vehicleType = (document.getElementById("fleetType").value||"").trim();
+      v.plate = (document.getElementById("fleetPlate").value||"").trim();
+      v.status = document.getElementById("fleetStatusIn").value;
+      v.projectId = document.getElementById("fleetProject").value || "";
+      v.locationText = (document.getElementById("fleetLocText").value||"").trim();
+      v.nextServiceDate = document.getElementById("fleetServiceDue").value || "";
+      v.wofExpiry = document.getElementById("fleetWof").value || "";
+      v.regExpiry = document.getElementById("fleetReg").value || "";
+      v.odometerKm = (document.getElementById("fleetOdo").value||"").trim();
+      v.notes = (document.getElementById("fleetNotes").value||"").trim();
+      if(!v.name){ alert("Please enter a name."); return; }
+      upsertFleet(v);
+      closeModal();
+      try{ const r=parseRoute(); if(r.path==="fleet"){ requestRender(); } }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+    };
+  }
+  const del = document.getElementById("deleteFleetBtn");
+  if(del && existing){
+    del.onclick = ()=>{
+      if(!confirm("Delete this vehicle?")) return;
+      softDeleteFleet(existing.id);
+      closeModal();
+      requestRender();
+    };
+  }
+
+}
+function bindEquipmentEvents(){
+  state.ui = state.ui || {};
+  const q = document.getElementById("equipSearch");
+  const st = document.getElementById("equipStatus");
+  const add = document.getElementById("btnAddEquip");
+  if(q){
+    q.oninput = ()=>{ state.ui.equipQuery = q.value; saveState(state); requestRender(); };
+  }
+  if(st){
+    st.onchange = ()=>{ state.ui.equipStatus = st.value; saveState(state); requestRender(); };
+  }
+  if(add){
+    add.onclick = ()=>{ openModal(equipmentFormModal(null)); bindEquipModal(null); };
+  }
+}
+function bindEquipModal(id){
+  const existing = id ? equipmentById(id) : null;
+  const btn = document.getElementById("saveEquipBtn");
+  if(btn){
+    btn.onclick = ()=>{
+      const e = existing ? {...existing} : { id: uid(), status:"active" };
+      e.name = (document.getElementById("equipNameIn").value||"").trim();
+      e.category = (document.getElementById("equipCat").value||"").trim();
+      e.assetTag = (document.getElementById("equipTag").value||"").trim();
+      e.status = document.getElementById("equipStatusIn").value;
+      e.projectId = document.getElementById("equipProject").value || "";
+      e.locationText = (document.getElementById("equipLocText").value||"").trim();
+      e.testTagDue = document.getElementById("equipTT").value || "";
+      e.notes = (document.getElementById("equipNotes").value||"").trim();
+      if(!e.name){ alert("Please enter a name."); return; }
+      upsertEquipment(e);
+      closeModal();
+      try{ const r=parseRoute(); if(r.path==="equipment"){ requestRender(); } }catch(e2){}
+    };
+  }
+}
+
+
+
+document.addEventListener("click",(ev)=>{
+  const b = ev.target && ev.target.closest ? ev.target.closest("[data-tab]") : null;
+  if(!b) return;
+  const tab = b.getAttribute("data-tab");
+  if(tab==="fleet") location.hash = "#/fleet";
+  if(tab==="equipment") location.hash = "#/equipment";
+});
+
+function requestRender(){
+  try{
+    if(typeof render==="function"){ render(); return; }
+    if(typeof showApp==="function"){ showApp(); return; }
+  }catch(e){ console.warn("requestRender failed", e); }
+}
+
+function postRenderBindings(){
+  try{
+    const r = (typeof parseRoute==="function") ? parseRoute() : {path:""};
+    if(r && r.path==="fleet" && typeof bindFleetEvents==="function") bindFleetEvents();
+    if(r && r.path==="equipment" && typeof bindEquipmentEvents==="function") bindEquipmentEvents();
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+
+// MCB_EDIT_ONLY_DELEGATE_V6
+document.addEventListener("click",(ev)=>{
+  const ef = ev.target && ev.target.closest ? ev.target.closest("[data-fleet-edit]") : null;
+  if(ef){
+    const id = ef.getAttribute("data-fleet-edit");
+    openModal(fleetFormModal(fleetById(id)));
+    bindFleetModal(id);
+    return;
+  }
+  const ee = ev.target && ev.target.closest ? ev.target.closest("[data-equip-edit]") : null;
+  if(ee){
+    const id = ee.getAttribute("data-equip-edit");
+    openModal(equipmentFormModal(equipmentById(id)));
+    bindEquipModal(id);
+    return;
+  }
+});
+
+function setUpdateStatus(msg){
+  const el = document.getElementById("updateStatus");
+  if(el) el.textContent = msg;
+}
+
+async function forceAppRefresh(){
+  setUpdateStatus("Refreshing app… clearing cache & reloading");
+  try{
+    if("caches" in window){
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k=>caches.delete(k)));
+    }
+  }catch(e){ console.warn("cache clear failed", e); }
+  try{
+    if(navigator.serviceWorker){
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r=>r.unregister()));
+    }
+  }catch(e){ console.warn("sw unregister failed", e); }
+  // Bust the URL so GitHub Pages serves latest
+  const u = new URL(location.href);
+  u.searchParams.set("v", String(Date.now()));
+  location.href = u.toString();
+}
+async function softAppRefresh(){
+  setUpdateStatus("Checking for updates… reloading");
+  const u = new URL(location.href);
+  u.searchParams.set("v", String(Date.now()));
+  location.href = u.toString();
+}
+
+// MCB_SETTINGS_REFRESH_DELEGATE_V7
+document.addEventListener("click",(ev)=>{
+  const b = ev.target && ev.target.closest ? ev.target.closest("#btnSoftRefresh,#btnHardRefresh") : null;
+  if(!b) return;
+  if(b.id==="btnSoftRefresh") softAppRefresh();
+  if(b.id==="btnHardRefresh") forceAppRefresh();
+});
+
+function initUpdateStamp(){
+  try{
+    const prev = localStorage.getItem("mcb_last_build") || "";
+    if(prev !== BUILD_ID){
+      localStorage.setItem("mcb_last_build", BUILD_ID);
+      localStorage.setItem("mcb_last_update_at", new Date().toISOString());
+    }
+  }catch(e){}
+    try{
+      const lu = document.getElementById('lastUpdateStamp');
+      if(lu) lu.textContent = getLastUpdateStamp();
+    }catch(e){}
+
+}
+function fmtDDMMYYYY(dateStr){
+  try{
+    if(!dateStr) return "—";
+    const d = new Date(dateStr);
+    const dd = String(d.getDate()).padStart(2,"0");
+    const mm = String(d.getMonth()+1).padStart(2,"0");
+    const yy = d.getFullYear();
+    return `${dd}/${mm}/${yy}`;
+  }catch(e){ return "—"; }
+}
+function getLastUpdateStamp(){
+  try{
+    const iso = localStorage.getItem("mcb_last_update_at") || "";
+    return fmtDDMMYYYY(iso) + (iso?(" " + new Date(iso).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})):"");
+  }catch(e){ return "—"; }
+}
+
+function setSelected(section, id){
+  state.uiSelections = state.uiSelections || {};
+  state.uiSelections[section] = state.uiSelections[section] || {};
+  state.uiSelections[section].selectedId = String(id||"");
+  saveState(state);
+}
+function getSelected(section){
+  try{
+    return String(((state.uiSelections||{})[section]||{}).selectedId || "");
+  }catch(e){ return ""; }
+}
+
+function renderTaskDetailPane(t){
+  if(!t) return `<div class="sub">Tap a task to see details.</div>`;
+  const p = projectById(t.projectId);
+  const status = t.status || "Open";
+  const due = t.dueDate ? dateFmt(t.dueDate) : "";
+  const priority = t.priority || "";
+  const assigned = t.assignedTo || t.assignee || t.owner || "";
+  const category = t.category || t.trade || "";
+  const created = t.createdAt ? dateFmt(String(t.createdAt).slice(0,10)) : "";
+  const updated = t.updatedAt ? dateFmt(String(t.updatedAt).slice(0,10)) : "";
+  const photosTaken = !!(t.photosTaken || (t.photosJson && String(t.photosJson).trim()));
+  const fields = [
+    ["Status", status],
+    ["Due", due],
+    ["Priority", priority],
+    ["Assigned", assigned],
+    ["Category", category],
+    ["Created", created],
+    ["Updated", updated],
+    ["Photos taken", photosTaken ? "Yes" : "No"]
+  ].filter(x=>x[1]);
+  return `
+    <div class="row space" style="align-items:flex-start; gap:10px; flex-wrap:wrap">
+      <div style="min-width:220px">
+        <div class="h3" style="margin:0">${escapeHtml(t.title||"(Untitled task)")}</div>
+        <div class="sub">${p ? escapeHtml(p.name||p.address||"") : "No project"}</div>
+      </div>
+      <div class="row" style="gap:10px">
+        <button class="btn ghost sm" id="taskDetailEdit" type="button">Edit</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="grid two" style="gap:10px">
+        ${fields.map(([k,v])=>`<div><div class="sub">${escapeHtml(k)}</div><div style="margin-top:2px">${escapeHtml(String(v))}</div></div>`).join("")}
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="sub">Description</div>
+      <div style="margin-top:6px; white-space:pre-wrap">${escapeHtml(t.description || t.notes || "") || "—"}</div>
+    </div>
+  `;
+}
+function bindTaskDetailPane(t){
+  const b = document.getElementById("taskDetailEdit");
+  if(b) b.onclick = ()=> openTaskForm(t);
+}
+
+function renderDiaryDetailPane(d){
+  if(!d) return `<div class="sub">Tap a diary entry to see details.</div>`;
+  const p = projectById(d.projectId);
+  const date = d.date ? dateFmt(d.date) : "";
+  const hours = (d.hours || d.totalHours || d.hoursWorked || "");
+  const workType = d.workType || d.activity || d.trade || "";
+  const crew = d.crew || d.workers || d.subbies || d.people || "";
+  const variation = d.variationText || d.variation || "";
+  const weather = d.weather || "";
+  const created = d.createdAt ? dateFmt(String(d.createdAt).slice(0,10)) : "";
+  const updated = d.updatedAt ? dateFmt(String(d.updatedAt).slice(0,10)) : "";
+  const photosTaken = !!(d.photosTaken || (d.photosJson && String(d.photosJson).trim()));
+  const fields = [
+    ["Date", date],
+    ["Hours", hours!=="" ? String(hours) : ""],
+    ["Work type", workType],
+    ["Crew / Subbies", crew],
+    ["Weather", weather],
+    ["Variation", variation],
+    ["Photos taken", photosTaken ? "Yes" : "No"],
+    ["Created", created],
+    ["Updated", updated]
+  ].filter(x=>x[1]);
+  return `
+    <div class="row space" style="align-items:flex-start; gap:10px; flex-wrap:wrap">
+      <div style="min-width:220px">
+        <div class="h3" style="margin:0">${escapeHtml(date||"(No date)")}</div>
+        <div class="sub">${p ? escapeHtml(p.name||p.address||"") : "No project"}</div>
+      </div>
+      <div class="row" style="gap:10px">
+        <button class="btn ghost sm" id="diaryDetailEdit" type="button">Edit</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="grid two" style="gap:10px">
+        ${fields.map(([k,v])=>`<div><div class="sub">${escapeHtml(k)}</div><div style="margin-top:2px">${escapeHtml(String(v))}</div></div>`).join("")}
+      </div>
+    </div>
+    <div class="card" style="margin-top:10px">
+      <div class="sub">Notes</div>
+      <div style="margin-top:6px; white-space:pre-wrap">${escapeHtml(d.notes || d.note || d.description || "") || "—"}</div>
+    </div>
+  `;
+}
+function bindDiaryDetailPane(d){
+  const b = document.getElementById("diaryDetailEdit");
+  if(b) b.onclick = ()=> openDiaryForm(d);
+}
+
+// MCB_V12_TAP_DETAILS
+document.addEventListener("click",(ev)=>{
+  const row = ev.target && ev.target.closest ? ev.target.closest("[data-action='open']") : null;
+  if(!row) return;
+  const id = row.dataset.id;
+  const route = (typeof parseRoute==="function") ? parseRoute() : {path:""};
+  if(route.path==="tasks" || route.path==="tasks/"){
+    setSelected("tasks", id);
+    const t = aliveArr(state.tasks).find(x=>String(x.id)===String(id));
+    const body = document.getElementById("taskDetailBody");
+    if(body){
+      body.innerHTML = renderTaskDetailPane(t);
+      bindTaskDetailPane(t);
+      body.classList.remove("flash"); void body.offsetWidth; body.classList.add("flash");
+    }
+  }
+  if(route.path==="diary" || route.path==="diary/"){
+    setSelected("diary", id);
+    const d = aliveArr(state.diary).find(x=>String(x.id)===String(id));
+    const body = document.getElementById("diaryDetailBody");
+    if(body){
+      body.innerHTML = renderDiaryDetailPane(d);
+      bindDiaryDetailPane(d);
+      body.classList.remove("flash"); void body.offsetWidth; body.classList.add("flash");
+    }
+  }
+});
+
+(function(){
+  const css = `.flash{ animation: flashKeyframesV12 .25s ease-out; }
+  @keyframes flashKeyframesV12 { from { transform: translateY(2px); opacity:.85; } to { transform: translateY(0); opacity:1; } }`;
+  const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
+})();
+
+function updateTaskDetailPanel(t, projectId){
+  const body = document.getElementById("taskDetailBody");
+  if(!body) return;
+  body.innerHTML = (typeof renderTaskDetailPane==="function") ? renderTaskDetailPane(t) : "";
+  try{ if(typeof bindTaskDetailPane==="function") bindTaskDetailPane(t, projectId); }catch(e){}
+  try{ body.classList.remove("flash"); void body.offsetWidth; body.classList.add("flash"); }catch(e){}
+}
+function updateDiaryDetailPanel(d, projectId){
+  const body = document.getElementById("diaryDetailBody");
+  if(!body) return;
+  body.innerHTML = (typeof renderDiaryDetailPane==="function") ? renderDiaryDetailPane(d) : "";
+  try{ if(typeof bindDiaryDetailPane==="function") bindDiaryDetailPane(d, projectId); }catch(e){}
+  try{ body.classList.remove("flash"); void body.offsetWidth; body.classList.add("flash"); }catch(e){}
+}
+
+function initNavMenu(){
+  const fab = document.getElementById("navFab");
+  const back = document.getElementById("navMenuBack");
+  const close = document.getElementById("navMenuClose");
+  if(!fab || !back) return;
+
+  const openMenu = ()=>{
+    back.classList.add("show");
+    back.setAttribute("aria-hidden","false");
+  };
+  const closeMenu = ()=>{
+    back.classList.remove("show");
+    back.setAttribute("aria-hidden","true");
+  };
+
+  fab.addEventListener("click", openMenu);
+  if(close) close.addEventListener("click", closeMenu);
+
+  back.addEventListener("click", (e)=>{
+    // close if clicked outside panel
+    if(e.target === back) closeMenu();
+  });
+
+  // menu item navigation
+  back.addEventListener("click", (e)=>{
+    const btn = e.target && e.target.closest ? e.target.closest("[data-nav]") : null;
+    if(!btn) return;
+    const route = btn.getAttribute("data-nav");
+    if(!route) return;
+    closeMenu();
+    try{ navTo(route); }catch(err){}
+  });
+}
