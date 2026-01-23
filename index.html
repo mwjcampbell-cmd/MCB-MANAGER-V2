@@ -19,41 +19,29 @@
       <div class="topactions noPrint">
         <button class="pill" id="syncBtn" title="Data is stored on this device">Offline</button>
         <button class="btn small" id="themeBtn" title="Toggle theme">Theme</button>
-        <button class="btn small" id="exportBtn" title="Export all data">Export</button>
-        <button class="btn small" id="importBtn" title="Import data">Import</button>
+        <div class="dropdownWrap" id="navDropdownWrap">
+          <button class="btn small" id="navBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Menu">Menu</button>
+          <div class="dropdownPanel" id="navDropdown" aria-hidden="true">
+            <div class="dropdownList" id="navDropdownList">
+              <button class="dropdownItem" type="button" data-nav="pipeline">Pipeline</button>
+              <button class="dropdownItem" type="button" data-nav="projects">Projects</button>
+              <button class="dropdownItem" type="button" data-nav="tasks">Tasks</button>
+              <button class="dropdownItem" type="button" data-nav="diary">Diary</button>
+              <button class="dropdownItem" type="button" data-nav="reports">Reports</button>
+              <button class="dropdownItem" type="button" data-nav="hs">H&amp;S</button>
+              <button class="dropdownItem" type="button" data-nav="equipment">Equipment</button>
+              <button class="dropdownItem" type="button" data-nav="fleet">Fleet</button>
+              <button class="dropdownItem" type="button" data-nav="settings">Settings</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </header>
 </div>
 </div>
 <main id="app"></main>
-  <!-- Floating menu button -->
-  <button class="fab noPrint" id="navFab" type="button" aria-label="Menu" title="Menu">
-    <span class="fabIcon">≡</span>
-  </button>
 
-  <!-- Navigation menu -->
-  <div class="menuback noPrint" id="navMenuBack" aria-hidden="true">
-    <div class="menupanel" role="dialog" aria-modal="true" aria-label="Navigation menu">
-      <div class="menuhead">
-        <div class="menutitle">Menu</div>
-        <button class="btn small" id="navMenuClose" type="button">Close</button>
-      </div>
-      <div class="menugrid" id="navMenuGrid">
-        <button class="menuitem" type="button" data-nav="pipeline">Pipeline</button>
-        <button class="menuitem" type="button" data-nav="projects">Projects</button>
-        <button class="menuitem" type="button" data-nav="tasks">Tasks</button>
-        <button class="menuitem" type="button" data-nav="diary">Diary</button>
-        <button class="menuitem" type="button" data-nav="reports">Reports</button>
-        <button class="menuitem" type="button" data-nav="hs">H&amp;S</button>
-        <button class="menuitem" type="button" data-nav="equipment">Equipment</button>
-        <button class="menuitem" type="button" data-nav="fleet">Fleet</button>
-        <button class="menuitem" type="button" data-nav="settings">Settings</button>
-      </div>
-      <div class="menusub">Tap anywhere outside to close.</div>
-    </div>
-  </div>
-</div>
 
   <div class="modalback" id="modalBack">
     <div class="modal" id="modal"></div>
@@ -76,7 +64,7 @@
 })();
 </script>
 
-  <script src="./app.js?v=20260122232949"></script>
+  <script src="./app.js?v=20260123101500"></script>
 
 
 

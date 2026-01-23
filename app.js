@@ -2185,22 +2185,36 @@ $$(".nav .btn").forEach(b=>b.addEventListener("click", ()=>navTo(b.dataset.nav))
   btn.addEventListener("click", ()=>navTo("hs"));
 })();
 
-// Header buttons
-$("#homeBtn").addEventListener("click", ()=>navTo("projects"));
-$("#themeBtn").addEventListener("click", ()=>{
+// Header buttons (some buttons exist only on certain screens)
+const _homeBtn = document.getElementById("homeBtn");
+if(_homeBtn) _homeBtn.addEventListener("click", ()=>navTo("projects"));
+
+const _themeBtn = document.getElementById("themeBtn");
+if(_themeBtn) _themeBtn.addEventListener("click", ()=>{
   settings.theme = settings.theme === "dark" ? "light" : "dark";
   saveSettings(settings);
   applyTheme();
 });
-$("#exportBtn").addEventListener("click", ()=>{
+
+function doExportAll(){
   const blob = new Blob([JSON.stringify({ state, settings, exportedAt: new Date().toISOString() }, null, 2)], {type:"application/json"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = `mcb-site-manager-export-${new Date().toISOString().slice(0,10)}.json`;
   a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 1500);
-});
-$("#importBtn").addEventListener("click", ()=>$("#importFile").click());
+}
+
+function bindImportExportButtons(){
+  const ex = document.getElementById("exportBtn");
+  if(ex) ex.addEventListener("click", doExportAll);
+  const im = document.getElementById("importBtn");
+  if(im) im.addEventListener("click", ()=>{ const f = document.getElementById("importFile"); if(f) f.click(); });
+}
+
+// Bind if present (Export/Import buttons moved to Settings page)
+bindImportExportButtons();
+
 $("#importFile").addEventListener("change", async (e)=>{
   const file = e.target.files?.[0];
   if(!file) return;
@@ -2315,6 +2329,9 @@ function renderProjects(app){
       </div>
     </div>
   `;
+
+  // Export/Import buttons live on this page
+  try{ bindImportExportButtons(); }catch(e){}
 
   const renderProjectsList = (arr)=>{
     const el = $("#projectList");
@@ -4605,8 +4622,12 @@ function renderSettings(app){
       <div class="card">
         <h2>Data</h2>
         <div class="sub">
-          This app stores everything locally on your device (localStorage).<br/>
-          Use Export/Import in the header for backups or moving phones.
+          This app stores everything locally on your device (IndexedDB).<br/>
+          Use Export/Import for backups or moving phones.
+        </div>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:10px">
+          <button class="btn" id="exportBtn" type="button">Export</button>
+          <button class="btn" id="importBtn" type="button">Import</button>
         </div>
         <hr/>
         <button class="btn danger" id="wipeBtn" type="button">Wipe all data</button>
@@ -4641,6 +4662,9 @@ function renderSettings(app){
       navTo("projects");
     }
   };
+
+  // Settings page: bind Export/Import buttons
+  try{ bindImportExportButtons(); }catch(e){}
   setTimeout(()=>{ try{ renderDeletedProjectsUI(); }catch(e){}
     try{
       const lu = document.getElementById('lastUpdateStamp');
@@ -6601,33 +6625,46 @@ function updateDiaryDetailPanel(d, projectId){
 }
 
 function initNavMenu(){
-  const fab = document.getElementById("navFab");
-  const back = document.getElementById("navMenuBack");
-  const close = document.getElementById("navMenuClose");
-  if(!fab || !back) return;
+  const btn = document.getElementById("navBtn");
+  const panel = document.getElementById("navDropdown");
+  const wrap = document.getElementById("navDropdownWrap");
+  if(!btn || !panel) return;
 
-  const openMenu = ()=>{
-    back.classList.add("show");
-    back.setAttribute("aria-hidden","false");
-  };
   const closeMenu = ()=>{
-    back.classList.remove("show");
-    back.setAttribute("aria-hidden","true");
+    panel.classList.remove("show");
+    panel.setAttribute("aria-hidden","true");
+    btn.setAttribute("aria-expanded","false");
+  };
+  const openMenu = ()=>{
+    panel.classList.add("show");
+    panel.setAttribute("aria-hidden","false");
+    btn.setAttribute("aria-expanded","true");
+  };
+  const toggleMenu = ()=>{
+    if(panel.classList.contains("show")) closeMenu();
+    else openMenu();
   };
 
-  fab.addEventListener("click", openMenu);
-  if(close) close.addEventListener("click", closeMenu);
-
-  back.addEventListener("click", (e)=>{
-    // close if clicked outside panel
-    if(e.target === back) closeMenu();
+  btn.addEventListener("click", (e)=>{
+    e.preventDefault();
+    e.stopPropagation();
+    toggleMenu();
   });
 
+  document.addEventListener("click", (e)=>{
+    // close if clicked outside
+    if(panel.classList.contains("show")){
+      const t = e.target;
+      if(wrap && (wrap===t || (wrap.contains && wrap.contains(t)))) return;
+      closeMenu();
+    }
+  }, true);
+
   // menu item navigation
-  back.addEventListener("click", (e)=>{
-    const btn = e.target && e.target.closest ? e.target.closest("[data-nav]") : null;
-    if(!btn) return;
-    const route = btn.getAttribute("data-nav");
+  panel.addEventListener("click", (e)=>{
+    const b = e.target && e.target.closest ? e.target.closest("[data-nav]") : null;
+    if(!b) return;
+    const route = b.getAttribute("data-nav");
     if(!route) return;
     closeMenu();
     try{ navTo(route); }catch(err){}
