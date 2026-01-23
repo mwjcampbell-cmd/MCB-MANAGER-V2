@@ -611,7 +611,12 @@ const defaults = () => ({
   leads: [],
   inspections: [],
   programmeTasks: [],
-  programmeHistoryStats: []
+  programmeHistoryStats: [],
+  equipment: [],
+  equipmentLogs: [],
+  fleet: [],
+  fleetLogs: [],
+  activityLog: []
 });
 
 
@@ -1024,7 +1029,8 @@ function nowISO(){ return new Date().toISOString(); }
 const CANON_LIST_KEYS = [
   "projects","tasks","diary","variations","subbies","deliveries","leads","inspections",
   "programmeTasks","programmeHistoryStats",
-  "hsProfiles","hsInductions","hsHazards","hsToolboxes","hsIncidents"
+  "equipment","equipmentLogs","fleet","fleetLogs","activityLog",
+  "hsProfiles","hsInductions","hsHazards","hsToolboxes","hsIncidents
 ];
 
 // Ensure every record has a stable id and lifecycle fields.
@@ -1261,6 +1267,29 @@ function canEdit(moduleKey){
   if(w.isAdmin) return true;
   return !!(w.perms && w.perms[moduleKey] && w.perms[moduleKey].edit);
 }
+
+function equipLocationOnly(){
+  if(!workerModeEnabled()) return false;
+  const w = currentWorker();
+  if(!w || w.isAdmin) return false;
+  return !!(w.perms && w.perms.equipment && w.perms.equipment.locationOnly);
+}
+
+function currentActor(){
+  const w = workerModeEnabled() ? currentWorker() : null;
+  if(w) return { id: String(w.id||""), name: String(w.name||"Worker") };
+  return { id: "admin", name: "Admin" };
+}
+
+function addActivity(entry){
+  try{
+    state.activityLog = aliveArr(state.activityLog);
+    const e = { id: uid(), at: nowISO(), ...entry };
+    state.activityLog.unshift(e);
+    if(state.activityLog.length > 500) state.activityLog = state.activityLog.slice(0, 500);
+  }catch(err){}
+}
+
 function routeToModule(path){
   if(path==="lead" || path==="pipeline") return "pipeline";
   if(path==="project" || path==="projects") return "projects";
@@ -1583,6 +1612,12 @@ function openWorkerEditModal(worker){
     <div class="card" style="margin-top:12px">
       <div class="h">Permissions</div>
       <div class="sub">View controls whether the module appears. Edit controls whether forms/edit actions are allowed.</div>
+      <div class="row" style="gap:10px; align-items:center; margin-top:10px">
+        <label class="row" style="gap:8px; align-items:center">
+          <input type="checkbox" id="wm_equipLocOnly" ${(w.perms && w.perms.equipment && w.perms.equipment.locationOnly) ? "checked":""} ${w.isAdmin ? "disabled":""} />
+          <span class="sub">Equipment: location-only (can only update assigned site / location note)</span>
+        </label>
+      </div>
       <div style="margin-top:8px">${rows}</div>
     </div>
 
@@ -1599,6 +1634,9 @@ function openWorkerEditModal(worker){
       cb.disabled = disabled;
       if(disabled) cb.checked = true;
     });
+    const locCb = document.getElementById("wm_equipLocOnly");
+    if(locCb){ locCb.disabled = disabled; if(disabled) locCb.checked = false; }
+
   };
   if(isAdminEl) isAdminEl.onchange = refreshPermsDisabled;
   refreshPermsDisabled();
@@ -1626,6 +1664,19 @@ function openWorkerEditModal(worker){
         // If can't view, force edit false.
         if(!nw.perms[k].view) nw.perms[k].edit = false;
       }
+    }
+
+    // Equipment: location-only override
+    const _locOnlyEl = document.getElementById("wm_equipLocOnly");
+    const locOnly = !!(_locOnlyEl && _locOnlyEl.checked);
+    if(locOnly && !isAdmin){
+      nw.perms = nw.perms || _defaultPermsAll();
+      nw.perms.equipment = nw.perms.equipment || { view:true, edit:true };
+      nw.perms.equipment.view = true;
+      nw.perms.equipment.edit = true;
+      nw.perms.equipment.locationOnly = true;
+    }else{
+      if(nw.perms && nw.perms.equipment) delete nw.perms.equipment.locationOnly;
     }
 
     // Save back
@@ -3862,6 +3913,8 @@ function renderTaskDetail(t){
   const due = t.dueDate ? dateFmt(t.dueDate) : "";
   const created = t.createdAt ? dateFmt(String(t.createdAt).slice(0,10)) : "";
   const updated = t.updatedAt ? dateFmt(String(t.updatedAt).slice(0,10)) : "";
+  const enteredBy = t.createdByName || "";
+  const updatedBy = t.updatedByName || "";
   const photosTaken = !!(t.photosTaken || (t.photosJson && String(t.photosJson).trim()) || (t.photos && t.photos.length));
   return `
     <div class="fwDetail">
@@ -3996,6 +4049,9 @@ t.projectId = $("#t_project").value;
     t.assignedSubbieId = $("#t_subbie").value || null;
 
     t.photosJson = ($("#t_photosTaken") && $("#t_photosTaken").checked) ? "true" : "";
+    const actor = currentActor();
+    if(!isEdit){ t.createdById = actor.id; t.createdByName = actor.name; }
+    t.updatedById = actor.id; t.updatedByName = actor.name;
 t.updatedAt = new Date().toISOString();
     if(!t.title) alert("Title required.");
     if(isEdit){
@@ -4003,6 +4059,7 @@ t.updatedAt = new Date().toISOString();
     }else{
       state.tasks.unshift(t);
     }
+    addActivity({ kind:"task", action:(isEdit?"update":"create"), entityId:t.id, projectId:t.projectId, title:t.title, actorId:actor.id, actorName:actor.name });
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
@@ -4329,6 +4386,9 @@ d.projectId = $("#d_project").value;
     d.crew = $("#d_crew").value.trim();
     d.notes = $("#d_notes").value.trim();
     d.summary = d.notes;
+    const actor = currentActor();
+    if(!isEdit){ d.createdById = actor.id; d.createdByName = actor.name; }
+    d.updatedById = actor.id; d.updatedByName = actor.name;
 d.updatedAt = new Date().toISOString();
     if(!d.projectId) alert("Project required.");
     if(!d.date) alert("Date required.");
@@ -4337,6 +4397,7 @@ d.updatedAt = new Date().toISOString();
     }else{
       state.diary.unshift(d);
     }
+    addActivity({ kind:"diary", action:(isEdit?"update":"create"), entityId:d.id, projectId:d.projectId, date:d.date, actorId:actor.id, actorName:actor.name });
     saveState(state);
     closeModal();
     render(); try{renderDeletedProjectsUI();}catch(e){}
@@ -6212,7 +6273,43 @@ function equipmentLogsFor(id){ return aliveArr(state.equipmentLogs).filter(l=>St
 function upsertEquipment(e){
   state.equipment = aliveArr(state.equipment);
   const idx = state.equipment.findIndex(x=>String(x.id)===String(e.id));
-  if(idx>=0) state.equipment[idx]=e; else state.equipment.unshift(e);
+  const prev = idx>=0 ? state.equipment[idx] : null;
+  const isNew = idx < 0;
+
+  const actor = currentActor();
+  const next = { ...e };
+
+  if(isNew){
+    if(!next.createdAt) next.createdAt = nowISO();
+    next.createdById = next.createdById || actor.id;
+    next.createdByName = next.createdByName || actor.name;
+  }
+  next.updatedAt = nowISO();
+  next.updatedById = actor.id;
+  next.updatedByName = actor.name;
+
+  // Detect important changes (especially location)
+  const changed = [];
+  const keys = ["name","category","assetTag","status","projectId","locationText","testTagDue","notes"];
+  keys.forEach(k=>{
+    const a = prev ? String(prev[k] ?? "") : "";
+    const b = String(next[k] ?? "");
+    if(a !== b) changed.push(k);
+  });
+
+  if(idx>=0) state.equipment[idx]=next; else state.equipment.unshift(next);
+
+  const locChanged = changed.includes("projectId") || changed.includes("locationText");
+  addActivity({
+    kind:"equipment",
+    action: isNew ? "create" : (locChanged ? "location_update" : "update"),
+    entityId: next.id,
+    projectId: next.projectId || "",
+    changedFields: changed,
+    actorId: actor.id,
+    actorName: actor.name
+  });
+
   saveState(state);
 }
 function softDeleteEquipment(id){
@@ -6647,6 +6744,7 @@ function renderFleet(){
               <div style="font-weight:800; font-size:1.05rem">${escapeHtml(v.name||"Unnamed vehicle")}</div>
               <div class="sub">${escapeHtml(v.vehicleType||"")}${v.plate?` • ${escapeHtml(v.plate)}`:""}</div>
               <div class="sub" style="margin-top:6px"><b>Location:</b> ${loc}</div>
+              ${e.updatedByName?`<div class="sub" style="margin-top:4px">Last update: <b>${escapeHtml(e.updatedByName)}</b></div>`:""}
             </div>
             <div style="flex:1; min-width:240px">
               <div class="row" style="gap:8px; flex-wrap:wrap">
@@ -6676,6 +6774,8 @@ function renderEquipment(){
   const items = aliveArr(state.equipment).filter(e=>!e.deletedAt);
   const q = (state.ui && state.ui.equipQuery) ? String(state.ui.equipQuery).toLowerCase() : "";
   const statusFilter = (state.ui && state.ui.equipStatus) ? state.ui.equipStatus : "active";
+  const locOnly = equipLocationOnly();
+  const addBtnHtml = locOnly ? "" : `${addBtnHtml}`;
   const filtered = items.filter(e=>{
     const st = (e.status||"active");
     if(statusFilter==="active" && st!=="active") return false;
@@ -6737,7 +6837,7 @@ function renderEquipment(){
               <div class="sub" style="margin-top:6px">Test & Tag due: <b>${fmt(e.testTagDue)}</b></div>
             </div>
             <div class="row" style="gap:8px; align-items:center">
-              <button class="btn ghost sm" type="button" data-equip-edit="${escapeAttr(e.id)}">Edit</button>
+              ${locOnly ? `<button class="btn ghost sm" type="button" data-equip-loc="${escapeAttr(e.id)}">Update location</button>` : `<button class="btn ghost sm" type="button" data-equip-edit="${escapeAttr(e.id)}">Edit</button>`}
               
             </div>
           </div>
@@ -6856,6 +6956,29 @@ function equipmentFormModal(e){
 
 
 
+
+
+function equipLocationOnly(){
+  if(!workerModeEnabled()) return false;
+  const w = currentWorker();
+  if(!w || w.isAdmin) return false;
+  return !!(w.perms && w.perms.equipment && w.perms.equipment.locationOnly);
+}
+
+function currentActor(){
+  const w = workerModeEnabled() ? currentWorker() : null;
+  if(w) return { id: String(w.id||""), name: String(w.name||"Worker") };
+  return { id: "admin", name: "Admin" };
+}
+
+function addActivity(entry){
+  try{
+    state.activityLog = aliveArr(state.activityLog);
+    const e = { id: uid(), at: nowISO(), ...entry };
+    state.activityLog.unshift(e);
+    if(state.activityLog.length > 500) state.activityLog = state.activityLog.slice(0, 500);
+  }catch(err){}
+}
 function bindFleetEvents(){
   state.ui = state.ui || {};
   const q = document.getElementById("fleetSearch");
@@ -6989,8 +7112,20 @@ document.addEventListener("click",(ev)=>{
   const ee = ev.target && ev.target.closest ? ev.target.closest("[data-equip-edit]") : null;
   if(ee){
     const id = ee.getAttribute("data-equip-edit");
-    openModal(equipmentFormModal(equipmentById(id)));
-    bindEquipModal(id);
+    if(equipLocationOnly()){
+      openModal(equipmentLocationModal(equipmentById(id)));
+      bindEquipLocationModal(id);
+    }else{
+      openModal(equipmentFormModal(equipmentById(id)));
+      bindEquipModal(id);
+    }
+    return;
+  }
+  const el = ev.target && ev.target.closest ? ev.target.closest("[data-equip-loc]") : null;
+  if(el){
+    const id = el.getAttribute("data-equip-loc");
+    openModal(equipmentLocationModal(equipmentById(id)));
+    bindEquipLocationModal(id);
     return;
   }
 });
@@ -7093,7 +7228,9 @@ function renderTaskDetailPane(t){
     ["Due", due],    ["Assigned", assigned],
     ["Category", category],
     ["Created", created],
+    ["Entered by", enteredBy],
     ["Updated", updated],
+    ["Updated by", updatedBy],
     ["Photos taken", photosTaken ? "Yes" : "No"]
   ].filter(x=>x[1]);
   return `
@@ -7132,6 +7269,8 @@ function renderDiaryDetailPane(d){
   const weather = d.weather || "";
   const created = d.createdAt ? dateFmt(String(d.createdAt).slice(0,10)) : "";
   const updated = d.updatedAt ? dateFmt(String(d.updatedAt).slice(0,10)) : "";
+  const enteredBy = d.createdByName || "";
+  const updatedBy = d.updatedByName || "";
   const photosTaken = !!(d.photosTaken || (d.photosJson && String(d.photosJson).trim()));
   const fields = [
     ["Date", date],
