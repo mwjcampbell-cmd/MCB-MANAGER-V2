@@ -950,8 +950,17 @@ const defaultSettings = () => ({
   theme: "dark",
   companyName: "Matty Campbell Building",
   labourRate: 90, // NZD/hr default - editable
-  currency: "NZD"
+  currency: "NZD",
+
+  // Worker Profiles / Worker Mode
+  workerMode: {
+    enabled: false,
+    currentWorkerId: "",
+    requirePin: false
+  },
+  workers: [] // [{id,name,pin, isAdmin, perms:{module:{view,edit}}}]
 });
+
 
 /* =============================
    IndexedDB Storage Layer (v2)
@@ -1187,6 +1196,386 @@ applyStateMigrations();
 
 let settings = loadSettings();
 
+
+/* =============================
+   Worker Profiles (RBAC)
+   - Enable "Worker mode" to restrict access by profile
+   - Profiles can be Admin (full access) or custom perms
+============================= */
+
+const MODULE_KEYS = ["pipeline","projects","tasks","diary","reports","hs","equipment","fleet","settings"];
+
+function _defaultPermsAll(){
+  const perms = {};
+  for(const k of MODULE_KEYS) perms[k] = { view:true, edit:true };
+  return perms;
+}
+function ensureWorkerSettings(){
+  settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+  if(!Array.isArray(settings.workers)) settings.workers = [];
+  // Ensure at least one admin exists if worker mode is enabled
+  if(settings.workerMode.enabled && settings.workers.length===0){
+    settings.workers.push({ id: uid(), name: "Admin", pin: "", isAdmin:true, perms: _defaultPermsAll(), createdAt:new Date().toISOString() });
+    settings.workerMode.currentWorkerId = settings.workers[0].id;
+    saveSettings(settings);
+  }
+  // Normalize perms shape
+  settings.workers = settings.workers.map(w=>{
+    if(!w || typeof w!=="object") return w;
+    const nw = { ...w };
+    if(!nw.id) nw.id = uid();
+    if(!nw.name) nw.name = "Worker";
+    if(nw.isAdmin) nw.perms = _defaultPermsAll();
+    nw.perms = nw.perms || {};
+    for(const k of MODULE_KEYS){
+      if(!nw.perms[k]) nw.perms[k] = { view:true, edit:true };
+      if(typeof nw.perms[k].view!=="boolean") nw.perms[k].view = true;
+      if(typeof nw.perms[k].edit!=="boolean") nw.perms[k].edit = true;
+    }
+    return nw;
+  }).filter(Boolean);
+}
+function workerModeEnabled(){ return !!(settings.workerMode && settings.workerMode.enabled); }
+function currentWorker(){
+  if(!workerModeEnabled()) return null;
+  const id = settings.workerMode.currentWorkerId || "";
+  return (settings.workers||[]).find(w=>w && w.id===id) || null;
+}
+function setCurrentWorker(id){
+  settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+  settings.workerMode.currentWorkerId = id || "";
+  saveSettings(settings);
+  try{ updateNavVisibility(); }catch(e){}
+}
+function canView(moduleKey){
+  if(!workerModeEnabled()) return true;
+  const w = currentWorker();
+  if(!w) return false;
+  if(w.isAdmin) return true;
+  return !!(w.perms && w.perms[moduleKey] && w.perms[moduleKey].view);
+}
+function canEdit(moduleKey){
+  if(!workerModeEnabled()) return true;
+  const w = currentWorker();
+  if(!w) return false;
+  if(w.isAdmin) return true;
+  return !!(w.perms && w.perms[moduleKey] && w.perms[moduleKey].edit);
+}
+function routeToModule(path){
+  if(path==="lead" || path==="pipeline") return "pipeline";
+  if(path==="project" || path==="projects") return "projects";
+  if(path==="tasks") return "tasks";
+  if(path==="diary") return "diary";
+  if(path==="reports") return "reports";
+  if(path==="hs") return "hs";
+  if(path==="equipment") return "equipment";
+  if(path==="fleet") return "fleet";
+  if(path==="settings") return "settings";
+  return path;
+}
+
+function openWorkerPicker(opts={}){
+  ensureWorkerSettings();
+  const requirePin = !!(settings.workerMode && settings.workerMode.requirePin);
+  const workers = (settings.workers||[]).slice();
+  const rows = workers.map(w=>{
+    const badge = w.isAdmin ? `<span class="badge">Admin</span>` : ``;
+    return `
+      <button class="listItem" type="button" data-worker-pick="${escapeAttr(w.id)}">
+        <div class="row space">
+          <div>
+            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}</div>
+            <div class="sub">${w.isAdmin ? "Full access" : "Restricted access"}</div>
+          </div>
+          <div class="chev">›</div>
+        </div>
+      </button>
+    `;
+  }).join("");
+
+  openModal(`
+    <div class="row space">
+      <h2>${opts.title || "Select worker"}</h2>
+      <button class="btn" id="closeModalBtn" type="button">Close</button>
+    </div>
+    <div class="sub" style="margin-top:6px">${workerModeEnabled() ? "Worker mode is ON." : "Worker mode is OFF."}</div>
+    ${requirePin ? `<div class="smallmuted" style="margin-top:6px">PIN required (if set for the profile).</div>` : ``}
+    <div class="list" style="margin-top:10px">${rows || `<div class="sub">No workers yet. Add one in Settings → Worker profiles.</div>`}</div>
+  `);
+
+  const modal = document.getElementById("modal");
+  if(modal){
+    modal.querySelectorAll("[data-worker-pick]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const id = btn.getAttribute("data-worker-pick");
+        const w = (settings.workers||[]).find(x=>x && x.id===id);
+        if(!w) return;
+        if(requirePin && (w.pin||"").trim()){
+          const pin = prompt(`Enter PIN for ${w.name}`);
+          if(pin === null) return;
+          if(String(pin).trim() !== String(w.pin).trim()){
+            alert("Incorrect PIN.");
+            return;
+          }
+        }
+        setCurrentWorker(id);
+        closeModal();
+        render();
+      };
+    });
+  }
+}
+
+function updateNavVisibility(){
+  // Footer nav buttons
+  const footerButtons = document.querySelectorAll('.footerbar .nav .btn[data-nav]');
+  footerButtons.forEach(b=>{
+    const r = b.getAttribute("data-nav");
+    const mod = routeToModule(r||"");
+    const ok = canView(mod);
+    b.style.display = ok ? "" : "none";
+  });
+
+  // Header dropdown items
+  const dropItems = document.querySelectorAll('#navDropdownList [data-nav]');
+  dropItems.forEach(b=>{
+    const r = b.getAttribute("data-nav");
+    if(r==="switchWorker") return;
+    const mod = routeToModule(r||"");
+    const ok = canView(mod);
+    b.style.display = ok ? "" : "none";
+  });
+
+  // Update header title suffix
+  try{
+    const ht = document.getElementById("headerTitle");
+    if(ht){
+      const base = "MCB Site Manager";
+      if(workerModeEnabled()){
+        const w = currentWorker();
+        ht.textContent = w ? `${base} — ${w.name}` : base;
+      }else{
+        ht.textContent = base;
+      }
+    }
+  }catch(e){}
+}
+
+
+function _renderWorkerList(){
+  const list = document.getElementById("wm_list");
+  if(!list) return;
+  ensureWorkerSettings();
+  const workers = (settings.workers||[]);
+  const activeId = settings.workerMode?.currentWorkerId || "";
+  if(!workers.length){
+    list.innerHTML = `<div class="sub">No workers yet.</div>`;
+    return;
+  }
+  list.innerHTML = workers.map(w=>{
+    const badge = w.isAdmin ? `<span class="badge">Admin</span>` : `<span class="badge muted">Worker</span>`;
+    const active = (w.id===activeId) ? `<span class="badge ok">Active</span>` : ``;
+    return `
+      <div class="listItem">
+        <div class="row space">
+          <div>
+            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}${active}</div>
+            <div class="sub">${w.isAdmin ? "Full access" : "Restricted access"}</div>
+          </div>
+          <div class="row" style="gap:8px">
+            <button class="btn ghost sm" type="button" data-wm-set="${escapeAttr(w.id)}">Use</button>
+            <button class="btn ghost sm" type="button" data-wm-edit="${escapeAttr(w.id)}">Edit</button>
+            <button class="btn danger sm" type="button" data-wm-del="${escapeAttr(w.id)}">Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  list.querySelectorAll("[data-wm-set]").forEach(b=>{
+    b.onclick = ()=>{
+      const id = b.getAttribute("data-wm-set");
+      setCurrentWorker(id);
+      _renderWorkerList();
+      alert("Active worker set.");
+    };
+  });
+  list.querySelectorAll("[data-wm-edit]").forEach(b=>{
+    b.onclick = ()=>{
+      const id = b.getAttribute("data-wm-edit");
+      const w = (settings.workers||[]).find(x=>x && x.id===id);
+      if(w) openWorkerEditModal(w);
+    };
+  });
+  list.querySelectorAll("[data-wm-del]").forEach(b=>{
+    b.onclick = ()=>{
+      const id = b.getAttribute("data-wm-del");
+      const w = (settings.workers||[]).find(x=>x && x.id===id);
+      if(!w) return;
+      if(w.isAdmin){
+        const admins = (settings.workers||[]).filter(x=>x && x.isAdmin);
+        if(admins.length<=1){
+          alert("You need at least one Admin profile.");
+          return;
+        }
+      }
+      if(!confirm(`Delete worker: ${w.name}?`)) return;
+      settings.workers = (settings.workers||[]).filter(x=>x && x.id!==id);
+      if(settings.workerMode?.currentWorkerId === id){
+        settings.workerMode.currentWorkerId = (settings.workers[0]?.id || "");
+      }
+      saveSettings(settings);
+      ensureWorkerSettings();
+      try{ updateNavVisibility(); }catch(e){}
+      _renderWorkerList();
+    };
+  });
+}
+
+function openWorkerEditModal(worker){
+  ensureWorkerSettings();
+  const isNew = !worker || !worker.id;
+  const w = isNew ? { id: uid(), name:"", pin:"", isAdmin:false, perms:_defaultPermsAll() } : JSON.parse(JSON.stringify(worker));
+  if(w.isAdmin) w.perms = _defaultPermsAll();
+  w.perms = w.perms || _defaultPermsAll();
+
+  const rows = MODULE_KEYS.map(k=>{
+    const nice = (k==="hs") ? "H&S" : (k.charAt(0).toUpperCase()+k.slice(1));
+    const v = w.perms[k]?.view ? "checked" : "";
+    const e = w.perms[k]?.edit ? "checked" : "";
+    // Settings is usually admin-only; keep it visible but editable.
+    return `
+      <div class="row space" style="padding:6px 0; border-bottom:1px solid rgba(255,255,255,.06)">
+        <div class="sub">${escapeHtml(nice)}</div>
+        <div class="row" style="gap:10px">
+          <label class="row" style="gap:6px; align-items:center"><input type="checkbox" data-perm-view="${k}" ${v}/> <span class="sub">View</span></label>
+          <label class="row" style="gap:6px; align-items:center"><input type="checkbox" data-perm-edit="${k}" ${e}/> <span class="sub">Edit</span></label>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  openModal(`
+    <div class="row space">
+      <h2>${isNew ? "Add worker" : "Edit worker"}</h2>
+      <button class="btn" id="closeModalBtn" type="button">Close</button>
+    </div>
+
+    <label>Name</label>
+    <input class="input" id="wm_name" value="${escapeHtml(w.name||"")}" placeholder="e.g. Ben" />
+
+    <label style="margin-top:10px">PIN (optional)</label>
+    <input class="input" id="wm_pin" value="${escapeHtml(w.pin||"")}" placeholder="4 digits" inputmode="numeric" />
+
+    <div class="row" style="gap:10px; align-items:center; margin-top:10px">
+      <label class="row" style="gap:8px; align-items:center">
+        <input type="checkbox" id="wm_isAdmin" ${w.isAdmin ? "checked":""} />
+        <span>Admin (full access)</span>
+      </label>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="h">Permissions</div>
+      <div class="sub">View controls whether the module appears. Edit controls whether forms/edit actions are allowed.</div>
+      <div style="margin-top:8px">${rows}</div>
+    </div>
+
+    <div class="row" style="gap:10px; margin-top:12px">
+      <button class="btn primary" id="wm_save" type="button">Save</button>
+      <button class="btn" id="cancelModalBtn" type="button">Cancel</button>
+    </div>
+  `);
+
+  const isAdminEl = document.getElementById("wm_isAdmin");
+  const refreshPermsDisabled = ()=>{
+    const disabled = !!(isAdminEl && isAdminEl.checked);
+    document.querySelectorAll('[data-perm-view],[data-perm-edit]').forEach(cb=>{
+      cb.disabled = disabled;
+      if(disabled) cb.checked = true;
+    });
+  };
+  if(isAdminEl) isAdminEl.onchange = refreshPermsDisabled;
+  refreshPermsDisabled();
+
+  const saveBtn = document.getElementById("wm_save");
+  if(saveBtn) saveBtn.onclick = ()=>{
+    const name = (document.getElementById("wm_name")?.value || "").trim();
+    const pin = (document.getElementById("wm_pin")?.value || "").trim();
+    const isAdmin = !!(document.getElementById("wm_isAdmin")?.checked);
+
+    if(!name){
+      alert("Please enter a name.");
+      return;
+    }
+
+    const nw = { ...w, name, pin, isAdmin };
+    if(isAdmin){
+      nw.perms = _defaultPermsAll();
+    }else{
+      nw.perms = nw.perms || _defaultPermsAll();
+      for(const k of MODULE_KEYS){
+        const vcb = document.querySelector(`[data-perm-view="${k}"]`);
+        const ecb = document.querySelector(`[data-perm-edit="${k}"]`);
+        nw.perms[k] = { view: !!(vcb && vcb.checked), edit: !!(ecb && ecb.checked) };
+        // If can't view, force edit false.
+        if(!nw.perms[k].view) nw.perms[k].edit = false;
+      }
+    }
+
+    // Save back
+    const list = settings.workers || [];
+    const i = list.findIndex(x=>x && x.id===nw.id);
+    if(i>=0) list[i] = nw; else list.push(nw);
+    settings.workers = list;
+
+    // If worker mode enabled and no active worker, set it.
+    settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+    if(settings.workerMode.enabled && !settings.workerMode.currentWorkerId){
+      settings.workerMode.currentWorkerId = nw.id;
+    }
+    saveSettings(settings);
+    ensureWorkerSettings();
+    try{ updateNavVisibility(); }catch(e){}
+    closeModal();
+    _renderWorkerList();
+  };
+}
+
+function bindWorkerSettingsUI(){
+  ensureWorkerSettings();
+  const en = document.getElementById("wm_enabled");
+  const rp = document.getElementById("wm_requirePin");
+  const add = document.getElementById("wm_add");
+  if(en) en.onchange = ()=>{
+    settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+    settings.workerMode.enabled = !!en.checked;
+    // If turning on, ensure admin exists
+    if(settings.workerMode.enabled){
+      ensureWorkerSettings();
+      if(!settings.workerMode.currentWorkerId){
+        settings.workerMode.currentWorkerId = settings.workers[0]?.id || "";
+      }
+    }
+    saveSettings(settings);
+    ensureWorkerSettings();
+    try{ updateNavVisibility(); }catch(e){}
+    _renderWorkerList();
+    if(settings.workerMode.enabled && !currentWorker()){
+      openWorkerPicker({ title: "Select worker" });
+    }
+  };
+  if(rp) rp.onchange = ()=>{
+    settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+    settings.workerMode.requirePin = !!rp.checked;
+    saveSettings(settings);
+  };
+  if(add) add.onclick = ()=> openWorkerEditModal({ id:"", name:"", pin:"", isAdmin:false, perms:_defaultPermsAll() });
+  _renderWorkerList();
+}
+
+
+
+ensureWorkerSettings();
 function applyTheme(){
   document.documentElement.setAttribute("data-theme", settings.theme || "dark");
 }
@@ -2133,8 +2522,48 @@ function render(){
     return;
   }
 
+  // Worker mode gate + nav visibility
+  try{ ensureWorkerSettings(); }catch(e){}
+  try{ updateNavVisibility(); }catch(e){}
+
   const { path, params } = parseRoute();
   const app = $("#app");
+  // Worker mode: require profile selection
+  if(workerModeEnabled() && !currentWorker()){
+    setHeader("Worker");
+    app.innerHTML = `
+      <div class="card" style="margin-top:12px">
+        <h2>Select a worker profile</h2>
+        <div class="sub">Worker mode is enabled. Choose who is using the device.</div>
+        <button class="btn primary" id="pickWorkerBtn" type="button" style="margin-top:10px">Select worker</button>
+      </div>
+    `;
+    const b = document.getElementById("pickWorkerBtn");
+    if(b) b.onclick = ()=> openWorkerPicker({ title: "Select worker" });
+    return;
+  }
+
+  // Route access control
+  const _mod = routeToModule(path);
+  if(!canView(_mod)){
+    setHeader("Access denied");
+    app.innerHTML = `
+      <div class="card" style="margin-top:12px">
+        <h2>Access denied</h2>
+        <div class="sub">This worker profile doesn’t have access to <b>${escapeHtml(_mod)}</b>.</div>
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:10px">
+          <button class="btn" id="switchWorkerBtn" type="button">Switch worker</button>
+          <button class="btn" id="goHomeBtn" type="button">Go to Projects</button>
+        </div>
+      </div>
+    `;
+    const sw = document.getElementById("switchWorkerBtn");
+    if(sw) sw.onclick = ()=> openWorkerPicker({ title: "Switch worker" });
+    const gh = document.getElementById("goHomeBtn");
+    if(gh) gh.onclick = ()=> navTo("projects");
+    return;
+  }
+
   // active nav styling
   $$(".nav .btn").forEach(b=>{
     b.classList.toggle("primary", b.dataset.nav === path);
@@ -2353,7 +2782,11 @@ function renderProjects(app){
   if($("#projStageFilter")) $("#projStageFilter").onchange = applyProjectFilters;
   if($("#projSearch")) $("#projSearch").oninput = applyProjectFilters;
 
-  $("#newProject").onclick = ()=> openProjectForm();
+    const _np = $("#newProject");
+  if(_np){
+    if(!canEdit("projects")){ _np.style.display = "none"; }
+    else _np.onclick = ()=> openProjectForm();
+  }
   $("#demoBtn").onclick = ()=> loadDemo();
   $$("#projectList .item").forEach(el=>{
     el.addEventListener("click", (e)=>{
@@ -2449,6 +2882,11 @@ function projectCard(p){
 }
 
 function openProjectForm(p=null){
+  if(workerModeEnabled() && !canEdit("projects")){
+    alert("This worker profile can't edit projects.");
+    return;
+  }
+
   const isEdit = !!p;
   const data = p || { id: uid(), name:"", address:"", clientName:"", clientPhone:"", notes:"", lat:null, lng:null, stage:"Active Build" };
   showModal(`
@@ -3265,7 +3703,11 @@ app.innerHTML = `
       <div class="list" id="taskList">${tasks.length ? tasks.map(taskRowWithProject).join("") : `<div class="sub">No tasks yet.</div>`}</div>
     </div>
   `;
-  $("#newTask").onclick = ()=> openTaskForm(projectId ? { projectId } : {});
+  const _nt = $("#newTask");
+  if(_nt){
+    if(!canEdit("tasks")){ _nt.style.display = "none"; }
+    else _nt.onclick = ()=> openTaskForm(projectId ? { projectId } : {});
+  }
   $("#taskProjectFilter").onchange = (e)=>{
     const v = e.target.value;
     navTo("tasks", v ? {projectId:v} : {});
@@ -3360,6 +3802,11 @@ function bindTaskDetail(t, projectId){
 }
 
 function openTaskForm(seed={}){
+  if(workerModeEnabled() && !canEdit("tasks")){
+    alert("This worker profile can't edit tasks.");
+    return;
+  }
+
   const isEdit = !!seed.id;
   const t = isEdit ? seed : {
     id: uid(),
@@ -3565,7 +4012,11 @@ app.innerHTML = `
       <div class="list" id="diaryList">${entries.length ? entries.map(diaryRowWithProject).join("") : `<div class="sub">No diary entries yet.</div>`}</div>
     </div>
   `;
-  $("#newDiary").onclick = ()=> openDiaryForm(projectId ? { projectId } : {});
+    const _nd = $("#newDiary");
+  if(_nd){
+    if(!canEdit("diary")){ _nd.style.display = "none"; }
+    else _nd.onclick = ()=> openDiaryForm(projectId ? { projectId } : {});
+  }
   $("#diaryProjectFilter").onchange = (e)=>{
     const v = e.target.value;
     navTo("diary", v ? {projectId:v} : {});
@@ -3656,6 +4107,11 @@ function bindDiaryDetail(d, projectId){
 }
 
 function openDiaryForm(seed={}){
+  if(workerModeEnabled() && !canEdit("diary")){
+    alert("This worker profile can't edit diary.");
+    return;
+  }
+
   const isEdit = !!seed.id;
   const d = isEdit ? ({...seed}) : {
     id: uid(),
@@ -4632,7 +5088,31 @@ function renderSettings(app){
         <hr/>
         <button class="btn danger" id="wipeBtn" type="button">Wipe all data</button>
       </div>
-    
+
+      <div class="card">
+        <h2>Worker profiles</h2>
+        <div class="sub">Enable Worker mode to restrict what each profile can access and which forms they can edit.</div>
+
+        <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:10px">
+          <label class="row" style="gap:8px; align-items:center">
+            <input type="checkbox" id="wm_enabled" ${settings.workerMode?.enabled ? "checked":""} />
+            <span>Worker mode</span>
+          </label>
+          <label class="row" style="gap:8px; align-items:center">
+            <input type="checkbox" id="wm_requirePin" ${settings.workerMode?.requirePin ? "checked":""} />
+            <span>Require PIN (if set)</span>
+          </label>
+        </div>
+
+        <div class="row space" style="margin-top:12px">
+          <div class="h">Profiles</div>
+          <button class="btn" id="wm_add" type="button">Add worker</button>
+        </div>
+
+        <div class="list" id="wm_list" style="margin-top:10px"></div>
+        <div class="smallmuted" style="margin-top:8px">Tip: keep an Admin profile so you can always access Settings.</div>
+      </div>
+
       <hr/>
       <div class="h">Deleted Jobs</div>
       <div id="deletedProjects" class="list" style="margin-top:8px"></div>
@@ -4665,6 +5145,7 @@ function renderSettings(app){
 
   // Settings page: bind Export/Import buttons
   try{ bindImportExportButtons(); }catch(e){}
+  try{ bindWorkerSettingsUI(); }catch(e){}
   setTimeout(()=>{ try{ renderDeletedProjectsUI(); }catch(e){}
     try{
       const lu = document.getElementById('lastUpdateStamp');
@@ -6636,6 +7117,7 @@ function initNavMenu(){
     btn.setAttribute("aria-expanded","false");
   };
   const openMenu = ()=>{
+    try{ updateNavVisibility(); }catch(e){}
     panel.classList.add("show");
     panel.setAttribute("aria-hidden","false");
     btn.setAttribute("aria-expanded","true");
@@ -6660,6 +7142,22 @@ function initNavMenu(){
     }
   }, true);
 
+  // add Switch worker item if not present
+  try{
+    const list = document.getElementById("navDropdownList");
+    if(list && !list.querySelector('[data-nav="switchWorker"]')){
+      const div = document.createElement("div");
+      div.style.cssText = "height:1px;background:rgba(255,255,255,.08);margin:6px 0;";
+      const btn2 = document.createElement("button");
+      btn2.className = "dropdownItem";
+      btn2.type = "button";
+      btn2.setAttribute("data-nav","switchWorker");
+      btn2.textContent = "Switch worker";
+      list.appendChild(div);
+      list.appendChild(btn2);
+    }
+  }catch(e){}
+
   // menu item navigation
   panel.addEventListener("click", (e)=>{
     const b = e.target && e.target.closest ? e.target.closest("[data-nav]") : null;
@@ -6667,6 +7165,10 @@ function initNavMenu(){
     const route = b.getAttribute("data-nav");
     if(!route) return;
     closeMenu();
+    if(route === "switchWorker"){
+      try{ openWorkerPicker({ title: "Switch worker" }); }catch(err){}
+      return;
+    }
     try{ navTo(route); }catch(err){}
   });
 }
