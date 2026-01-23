@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260124000001";
+const BUILD_ID = "mcb-build-20260124093000";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -3033,7 +3033,7 @@ function renderProjects(app){
         <div class="sub">
           • “Drive” opens Waze with the project destination.<br/>
           • “Live Map” shows the site location based on the saved address (and coordinates if geocoded).<br/>
-          • Everything is editable / deletable. Data is stored locally on this device.<br/>
+          • Projects can be edited/deleted from inside a project (Admin only). Data is stored locally on this device.<br/>
         </div>
         <hr/>
         <button class="btn" id="demoBtn" type="button">Load demo data</button>
@@ -3155,10 +3155,7 @@ function projectCard(p){
           <div class="meta">Coords: ${coords}</div>
         </div>
         <div class="row">
-          <button class="btn small" data-action="drive" data-id="${p.id}" type="button">Drive</button>
-          <button class="btn small" data-action="edit" data-id="${p.id}" type="button">Edit</button>
-          <button class="btn small danger" data-action="delete" data-id="${p.id}" type="button">Delete</button>
-        </div>
+          <button class="btn small" data-action="drive" data-id="${p.id}" type="button">Drive</button></div>
       </div>
     </div>
   `;
