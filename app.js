@@ -6952,7 +6952,7 @@ function renderEquipment(){
   const q = (state.ui && state.ui.equipQuery) ? String(state.ui.equipQuery).toLowerCase() : "";
   const statusFilter = (state.ui && state.ui.equipStatus) ? state.ui.equipStatus : "active";
   const locOnly = equipLocationOnly();
-  const addBtnHtml = locOnly ? "" : `${addBtnHtml}`;
+  const addBtnHtml = locOnly ? "" : `<button class="btn" id="btnAddEquip" type="button">Add equipment</button>`;
   const filtered = items.filter(e=>{
     const st = (e.status||"active");
     if(statusFilter==="active" && st!=="active") return false;
@@ -6983,7 +6983,7 @@ function renderEquipment(){
         <div class="sub">Tools, plant & assets (location, assignment, test & tag).</div>
       </div>
       <div class="row" style="gap:10px">
-        <button class="btn" id="btnAddEquip" type="button">Add equipment</button>
+        ${addBtnHtml}
       </div>
     </div>
     <div class="card">
