@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260123084917";
+const BUILD_ID = "mcb-build-20260123113010";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -1221,7 +1221,7 @@ function ensureWorkerSettings(){
   if(!Array.isArray(settings.workers)) settings.workers = [];
   // Ensure at least one admin exists if worker mode is enabled
   if(settings.workerMode.enabled && settings.workers.length===0){
-    settings.workers.push({ id: uid(), name: "Admin", pin: "", isAdmin:true, perms: _defaultPermsAll(), createdAt:new Date().toISOString() });
+    settings.workers.push({ id: uid(), name: "Admin", pin: "", isAdmin:true, blocked:false, perms: _defaultPermsAll(), createdAt:new Date().toISOString() });
     settings.workerMode.currentWorkerId = settings.workers[0].id;
     saveSettings(settings);
   }
@@ -1231,6 +1231,7 @@ function ensureWorkerSettings(){
     const nw = { ...w };
     if(!nw.id) nw.id = uid();
     if(!nw.name) nw.name = "Worker";
+    if(typeof nw.blocked!=="boolean") nw.blocked = false;
     if(nw.isAdmin) nw.perms = _defaultPermsAll();
     nw.perms = nw.perms || {};
     for(const k of MODULE_KEYS){
@@ -1245,7 +1246,9 @@ function workerModeEnabled(){ return !!(settings.workerMode && settings.workerMo
 function currentWorker(){
   if(!workerModeEnabled()) return null;
   const id = settings.workerMode.currentWorkerId || "";
-  return (settings.workers||[]).find(w=>w && w.id===id) || null;
+  const w = (settings.workers||[]).find(w=>w && w.id===id) || null;
+  if(w && w.blocked) return null;
+  return w;
 }
 
 function workerById(id){
@@ -1254,10 +1257,17 @@ function workerById(id){
   return (settings.workers||[]).find(w=>w && String(w.id)===String(id)) || null;
 }
 function setCurrentWorker(id){
+  ensureWorkerSettings();
+  const w = (settings.workers||[]).find(x=>x && x.id===id) || null;
+  if(w && w.blocked){
+    alert("This user is blocked. Unblock them in Settings → Worker profiles.");
+    return false;
+  }
   settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
   settings.workerMode.currentWorkerId = id || "";
   saveSettings(settings);
   try{ updateNavVisibility(); }catch(e){}
+  return true;
 }
 function canView(moduleKey){
   if(!workerModeEnabled()) return true;
@@ -1338,12 +1348,13 @@ function openWorkerPicker(opts={}){
   const workers = (settings.workers||[]).slice();
   const rows = workers.map(w=>{
     const badge = w.isAdmin ? `<span class="badge">Admin</span>` : ``;
+    const blocked = w.blocked ? `<span class="badge danger">Blocked</span>` : ``;
     return `
-      <button class="listItem" type="button" data-worker-pick="${escapeAttr(w.id)}">
+      <button class="listItem" type="button" data-worker-pick="${escapeAttr(w.id)}" ${w.blocked ? "disabled":""}>
         <div class="row space">
           <div>
-            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}</div>
-            <div class="sub">${w.isAdmin ? "Full access" : "Restricted access"}</div>
+            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}${blocked}</div>
+            <div class="sub">${w.blocked ? "Access blocked" : (w.isAdmin ? "Full access" : "Restricted access")}</div>
           </div>
           <div class="chev">›</div>
         </div>
@@ -1368,6 +1379,10 @@ function openWorkerPicker(opts={}){
         const id = btn.getAttribute("data-worker-pick");
         const w = (settings.workers||[]).find(x=>x && x.id===id);
         if(!w) return;
+        if(w.blocked){
+          alert("This user is blocked.");
+          return;
+        }
         if(requirePin && (w.pin||"").trim()){
           const pin = prompt(`Enter PIN for ${w.name}`);
           if(pin === null) return;
@@ -1538,16 +1553,17 @@ function _renderWorkerList(){
   }
   list.innerHTML = workers.map(w=>{
     const badge = w.isAdmin ? `<span class="badge">Admin</span>` : `<span class="badge muted">Worker</span>`;
+    const blocked = w.blocked ? `<span class="badge danger">Blocked</span>` : ``;
     const active = (w.id===activeId) ? `<span class="badge ok">Active</span>` : ``;
     return `
       <div class="listItem">
         <div class="row space">
           <div>
-            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}${active}</div>
-            <div class="sub">${w.isAdmin ? "Full access" : "Restricted access"}</div>
+            <div class="row" style="gap:8px; align-items:center"><b>${escapeHtml(w.name||"Worker")}</b>${badge}${blocked}${active}</div>
+            <div class="sub">${w.blocked ? "Access blocked" : (w.isAdmin ? "Full access" : "Restricted access")}</div>
           </div>
           <div class="row" style="gap:8px">
-            <button class="btn ghost sm" type="button" data-wm-set="${escapeAttr(w.id)}">Use</button>
+            <button class="btn ghost sm" type="button" data-wm-set="${escapeAttr(w.id)}" ${w.blocked ? "disabled":""}>Use</button>
             <button class="btn ghost sm" type="button" data-wm-edit="${escapeAttr(w.id)}">Edit</button>
             <button class="btn danger sm" type="button" data-wm-del="${escapeAttr(w.id)}">Delete</button>
           </div>
@@ -1638,6 +1654,13 @@ function openWorkerEditModal(worker){
       </label>
     </div>
 
+    <div class="row" style="gap:10px; align-items:center; margin-top:8px">
+      <label class="row" style="gap:8px; align-items:center">
+        <input type="checkbox" id="wm_blocked" ${w.blocked ? "checked":""} />
+        <span>Blocked (no access)</span>
+      </label>
+    </div>
+
     <div class="card" style="margin-top:12px">
       <div class="h">Permissions</div>
       <div class="sub">View controls whether the module appears. Edit controls whether forms/edit actions are allowed.</div>
@@ -1675,13 +1698,14 @@ function openWorkerEditModal(worker){
     const name = (document.getElementById("wm_name")?.value || "").trim();
     const pin = (document.getElementById("wm_pin")?.value || "").trim();
     const isAdmin = !!(document.getElementById("wm_isAdmin")?.checked);
+    const blocked = !!(document.getElementById("wm_blocked")?.checked);
 
     if(!name){
       alert("Please enter a name.");
       return;
     }
 
-    const nw = { ...w, name, pin, isAdmin };
+    const nw = { ...w, name, pin, isAdmin, blocked };
     if(isAdmin){
       nw.perms = _defaultPermsAll();
     }else{
@@ -1706,6 +1730,15 @@ function openWorkerEditModal(worker){
       nw.perms.equipment.locationOnly = true;
     }else{
       if(nw.perms && nw.perms.equipment) delete nw.perms.equipment.locationOnly;
+    }
+
+    // Prevent blocking the last admin
+    if(nw.isAdmin && nw.blocked){
+      const admins = (settings.workers||[]).filter(x=>x && x.isAdmin && !x.blocked && x.id!==nw.id);
+      if(admins.length===0){
+        alert("You can’t block the last admin.");
+        return;
+      }
     }
 
     // Save back
