@@ -1247,6 +1247,12 @@ function currentWorker(){
   const id = settings.workerMode.currentWorkerId || "";
   return (settings.workers||[]).find(w=>w && w.id===id) || null;
 }
+
+function workerById(id){
+  if(!id) return null;
+  ensureWorkerSettings();
+  return (settings.workers||[]).find(w=>w && String(w.id)===String(id)) || null;
+}
 function setCurrentWorker(id){
   settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
   settings.workerMode.currentWorkerId = id || "";
@@ -1273,6 +1279,29 @@ function equipLocationOnly(){
   const w = currentWorker();
   if(!w || w.isAdmin) return false;
   return !!(w.perms && w.perms.equipment && w.perms.equipment.locationOnly);
+}
+
+// Convenience helpers for worker-mode data scoping
+function restrictedWorker(){
+  if(!workerModeEnabled()) return null;
+  const w = currentWorker();
+  if(!w || w.isAdmin) return null;
+  return w;
+}
+function diaryVisibleToCurrentUser(d){
+  const w = restrictedWorker();
+  if(!w) return true;
+  return String(d?.createdById||"") === String(w.id||"");
+}
+function taskVisibleToCurrentUser(t){
+  const w = restrictedWorker();
+  if(!w) return true;
+  const wid = String(w.id||"");
+  // Primary: tasks assigned to this worker
+  if(String(t?.assignedWorkerId||"") === wid) return true;
+  // Secondary: tasks they created (useful for legacy data / self-created tasks)
+  if(String(t?.createdById||"") === wid) return true;
+  return false;
 }
 
 function currentActor(){
@@ -3507,6 +3536,7 @@ if(tab==="variations"){
 function projectTasks(p){
   const tasks = aliveArr(state.tasks)
     .filter(t=>t.projectId===p.id && isAlive(t))
+    .filter(taskVisibleToCurrentUser)
     .sort((a,b)=>(b.updatedAt||"").localeCompare(a.updatedAt||""));
   return `
     <div class="card">
@@ -3524,6 +3554,7 @@ function projectTasks(p){
 function taskRow(t){
   const badgeClass = t.status==="Done" ? "ok" : (t.status==="In progress" ? "warn" : "");
   const subbie = t.assignedSubbieId ? subbieById(t.assignedSubbieId) : null;
+  const worker = t.assignedWorkerId ? workerById(t.assignedWorkerId) : null;
   return `
     <div class="item">
       <div class="row space">
@@ -3531,6 +3562,7 @@ function taskRow(t){
           <div class="title">${escapeHtml(t.title)}</div>
           <div class="meta">
             <span class="badge ${badgeClass}">${escapeHtml(t.status||"To do")}</span>
+            ${worker ? `<span class="badge">🧑‍🔧 ${escapeHtml(worker.name)}</span>` : (t.assignedWorkerName ? `<span class="badge">🧑‍🔧 ${escapeHtml(t.assignedWorkerName)}</span>` : "")}
             ${subbie ? `<span class="badge">👷 ${escapeHtml(subbie.name)}</span>` : ""}
             ${t.dueDate ? `<span class="badge">📅 ${dateFmt(t.dueDate)}</span>` : ""}
           </div>
@@ -3548,6 +3580,7 @@ function taskRow(t){
 function projectDiary(p){
   const entries = aliveArr(state.diary)
     .filter(d=>d.projectId===p.id && isAlive(d))
+    .filter(diaryVisibleToCurrentUser)
     .sort((a,b)=>(b.date||"").localeCompare(a.date||""));
   return `
     <div class="card">
@@ -3812,12 +3845,18 @@ function renderTasks(app, params){
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   const tasks = aliveArr(state.tasks)
     .filter(t=> !projectId || t.projectId===projectId)
+    .filter(taskVisibleToCurrentUser)
     .slice()
     .sort((a,b)=>(b.updatedAt||"").localeCompare(a.updatedAt||""));
   
   if(selectedId){
     const tsel = aliveArr(state.tasks).find(t=>String(t.id)===String(selectedId));
     if(tsel){
+      if(!taskVisibleToCurrentUser(tsel)){
+        alert("You can only view your own tasks in worker mode.");
+        navTo("tasks", projectId ? {projectId} : {});
+        return;
+      }
       state.uiSelections.tasks = state.uiSelections.tasks || {};
       // If we are in split-pane mode, update the side panel only.
       if(document.getElementById("taskDetailBody")){
@@ -3886,7 +3925,9 @@ function taskRowWithProject(t){
   const p = projectById(t.projectId);
   const status = t.status || "Open";
   const due = t.dueDate ? dateFmt(t.dueDate) : "";
-  const assigned = t.assignedToName || (t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : ""));
+  const aw = t.assignedWorkerId ? (workerById(t.assignedWorkerId)?.name || t.assignedWorkerName || "") : (t.assignedWorkerName||"");
+  const as = t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : "");
+  const assigned = t.assignedToName || aw || as || "";
   const metaBits = [
     p ? escapeHtml(p.name||p.address||"") : "No project",
     due ? ("Due " + escapeHtml(due)) : "",
@@ -3940,7 +3981,7 @@ function renderTaskDetail(t){
           <div class="fwSectionTitle">Details</div>
           <div class="fwKV">
             ${kv("Details", (t.details || t.description || t.notes || "") || "—")}
-            ${kv("Assigned", t.assignedToName || (t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : "")) || "—")}
+            ${kv("Assigned", (t.assignedToName || (t.assignedWorkerId ? (workerById(t.assignedWorkerId)?.name || t.assignedWorkerName || "") : (t.assignedWorkerName||"")) || (t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : ""))) || "—")}
             ${kv("Due date", due || "—")}
             ${kv("Created", created || "—")}
             ${kv("Updated", updated || "—")}
@@ -3974,6 +4015,7 @@ function openTaskForm(seed={}){
   }
 
   const isEdit = !!seed.id;
+  const rw = restrictedWorker();
   const t = isEdit ? seed : {
     id: uid(),
     projectId: seed.projectId || (state.projects[0]?.id || ""),
@@ -3982,6 +4024,8 @@ function openTaskForm(seed={}){
     status: "To do",
     dueDate: "",
     assignedSubbieId: null,
+    assignedWorkerId: rw ? String(rw.id||"") : null,
+    assignedWorkerName: rw ? String(rw.name||"Worker") : "",
     photos: [],
     photosTaken: false,
     photosJson: "[]",
@@ -3990,6 +4034,8 @@ function openTaskForm(seed={}){
   };
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   const subbies = aliveArr(state.subbies).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const workers = aliveArr((settings.workers||[])).filter(w=>w && !w.isAdmin).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
+  const lockAssign = !!rw;
   showModal(`
     <div class="row space">
       <h2>${isEdit ? "Edit Task" : "New Task"}</h2>
@@ -4015,11 +4061,17 @@ function openTaskForm(seed={}){
         <input id="t_due" class="input" type="date" value="${escapeHtml(t.dueDate||"")}" />
       </div>
     </div>
+    <label>Assign to worker (optional)</label>
+    <select id="t_worker" class="input" ${lockAssign?"disabled":""}>
+      <option value="">Unassigned</option>
+      ${workers.map(w=>`<option value="${w.id}" ${String(w.id)===String(t.assignedWorkerId||"")?"selected":""}>${escapeHtml(w.name||"Worker")}</option>`).join("")}
+    </select>
     <label>Assign to subbie (optional)</label>
-    <select id="t_subbie" class="input">
+    <select id="t_subbie" class="input" ${lockAssign?"disabled":""}>
       <option value="">Unassigned</option>
       ${subbies.map(s=>`<option value="${s.id}" ${s.id===t.assignedSubbieId?"selected":""}>${escapeHtml(s.name)}${s.trade?` — ${escapeHtml(s.trade)}`:""}</option>`).join("")}
     </select>
+    ${lockAssign ? `<div class="small" style="opacity:.85">In worker mode you can't reassign tasks.</div>` : ``}
 
     <label class="checkboxRow">
       <input id="t_photosTaken" class="input" type="checkbox" ${((t.photosJson&&String(t.photosJson).trim()) || (t.photos&&t.photos.length)) ? "checked" : ""} />
@@ -4046,7 +4098,26 @@ t.projectId = $("#t_project").value;
     t.details = $("#t_details").value.trim();
     t.status = $("#t_status").value;
     t.dueDate = $("#t_due").value;
-    t.assignedSubbieId = $("#t_subbie").value || null;
+    // Assignment: worker takes precedence; if set we clear subbie.
+    const wid = $("#t_worker") ? ($("#t_worker").value || null) : null;
+    const sid = $("#t_subbie") ? ($("#t_subbie").value || null) : null;
+    if(wid){
+      const w = workerById(wid);
+      t.assignedWorkerId = String(wid);
+      t.assignedWorkerName = String(w?.name || t.assignedWorkerName || "Worker");
+      t.assignedSubbieId = null;
+      t.assignedToName = t.assignedWorkerName;
+    } else {
+      t.assignedWorkerId = null;
+      t.assignedWorkerName = "";
+      t.assignedSubbieId = sid;
+      if(sid){
+        const s = subbieById(sid);
+        t.assignedToName = String(s?.name || "");
+      } else {
+        t.assignedToName = "";
+      }
+    }
 
     t.photosJson = ($("#t_photosTaken") && $("#t_photosTaken").checked) ? "true" : "";
     const actor = currentActor();
@@ -4128,12 +4199,18 @@ function renderDiary(app, params){
   const projects = aliveArr(state.projects).slice().sort((a,b)=>(a.name||"").localeCompare(b.name||""));
   const entries = aliveArr(state.diary)
     .filter(d=> !projectId || d.projectId===projectId)
+    .filter(diaryVisibleToCurrentUser)
     .slice()
     .sort((a,b)=>(b.date||"").localeCompare(a.date||""));
   
   if(selectedId){
     const dsel = aliveArr(state.diary).find(d=>String(d.id)===String(selectedId));
     if(dsel){
+      if(!diaryVisibleToCurrentUser(dsel)){
+        alert("You can only view your own diary entries in worker mode.");
+        navTo("diary", projectId ? {projectId} : {});
+        return;
+      }
       state.uiSelections.diary = state.uiSelections.diary || {};
       const hasPane = !!document.getElementById("diaryDetailBody");
       if(hasPane){
