@@ -3250,7 +3250,7 @@ function taskRowWithProject(t){
   const p = projectById(t.projectId);
   const status = t.status || "Open";
   const due = t.dueDate ? dateFmt(t.dueDate) : "";
-  const assigned = t.assignedToName || (t.subbieId ? (subbieById(t.subbieId)?.name||"") : "");
+  const assigned = t.assignedToName || (t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : ""));
   const metaBits = [
     p ? escapeHtml(p.name||p.address||"") : "No project",
     due ? ("Due " + escapeHtml(due)) : "",
@@ -3301,9 +3301,9 @@ function renderTaskDetail(t){
         <div class="fwSection">
           <div class="fwSectionTitle">Details</div>
           <div class="fwKV">
-            ${kv("Description", t.description || "—")}
-            ${kv("Assigned", t.assignedToName || (t.subbieId ? (subbieById(t.subbieId)?.name||"") : "") || "—")}
-            ${kv("Priority", t.priority || "—")}
+            ${kv("Details", (t.details || t.description || t.notes || "") || "—")}
+            ${kv("Assigned", t.assignedToName || (t.assignedSubbieId ? (subbieById(t.assignedSubbieId)?.name||"") : (t.subbieId ? (subbieById(t.subbieId)?.name||"") : "")) || "—")}
+            ${kv("Due date", due || "—")}
             ${kv("Created", created || "—")}
             ${kv("Updated", updated || "—")}
           </div>
@@ -6424,7 +6424,7 @@ function renderTaskDetailPane(t){
   const p = projectById(t.projectId);
   const status = t.status || "Open";
   const due = t.dueDate ? dateFmt(t.dueDate) : "";
-  const priority = t.priority || "";
+  // priority deprecated; using due date instead
   const assigned = t.assignedTo || t.assignee || t.owner || "";
   const category = t.category || t.trade || "";
   const created = t.createdAt ? dateFmt(String(t.createdAt).slice(0,10)) : "";
@@ -6432,9 +6432,7 @@ function renderTaskDetailPane(t){
   const photosTaken = !!(t.photosTaken || (t.photosJson && String(t.photosJson).trim()));
   const fields = [
     ["Status", status],
-    ["Due", due],
-    ["Priority", priority],
-    ["Assigned", assigned],
+    ["Due", due],    ["Assigned", assigned],
     ["Category", category],
     ["Created", created],
     ["Updated", updated],
@@ -6456,8 +6454,8 @@ function renderTaskDetailPane(t){
       </div>
     </div>
     <div class="card" style="margin-top:10px">
-      <div class="sub">Description</div>
-      <div style="margin-top:6px; white-space:pre-wrap">${escapeHtml(t.description || t.notes || "") || "—"}</div>
+      <div class="sub">Details</div>
+      <div style="margin-top:6px; white-space:pre-wrap">${escapeHtml((t.details || t.description || t.notes || "")) || "—"}</div>
     </div>
   `;
 }
