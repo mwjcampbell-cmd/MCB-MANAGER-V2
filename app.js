@@ -3187,7 +3187,13 @@ function renderTasks(app, params){
     const tsel = aliveArr(state.tasks).find(t=>String(t.id)===String(selectedId));
     if(tsel){
       state.uiSelections.tasks = state.uiSelections.tasks || {};
-      updateTaskDetailPanel(tsel, projectId);
+      // If we are in split-pane mode, update the side panel only.
+      if(document.getElementById("taskDetailBody")){
+        updateTaskDetailPanel(tsel, projectId);
+        return;
+      }
+      // Otherwise (mobile / single-pane), render full detail view.
+      app.innerHTML = renderTaskDetail(tsel);
       bindTaskDetail(tsel, projectId);
       return;
     } else {
