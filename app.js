@@ -1326,6 +1326,112 @@ function openWorkerPicker(opts={}){
   }
 }
 
+function verifyWorkerModeDeactivationPin(){
+  // Require an Admin PIN (preferred) to disable Worker mode. This prevents a restricted worker
+  // from simply turning Worker mode off and gaining full access.
+  ensureWorkerSettings();
+  const workers = (settings.workers||[]);
+  const adminsWithPins = workers.filter(w=>w && w.isAdmin && String(w.pin||"" ).trim());
+  if(adminsWithPins.length){
+    const pin = prompt("Enter ADMIN PIN to disable Worker mode");
+    if(pin === null) return false;
+    const ok = adminsWithPins.some(a=>String(a.pin||"" ).trim() === String(pin).trim());
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  // Fallback: if no admin PIN is set, allow current worker PIN (if present) so the device is not bricked.
+  const cw = currentWorker();
+  if(cw && String(cw.pin||"" ).trim()){
+    const pin = prompt(`Enter PIN for  to disable Worker mode`);
+    if(pin === null) return false;
+    const ok = String(cw.pin||"" ).trim() === String(pin).trim();
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  alert("No Admin PIN is set. Set an Admin PIN in Settings → Worker profiles before Worker mode can be disabled.");
+  return false;
+}
+
+
+function verifyWorkerModeDeactivationPin(){
+  // Require an Admin PIN (preferred) to disable Worker mode. This prevents a restricted worker
+  // from simply turning Worker mode off and gaining full access.
+  ensureWorkerSettings();
+  const workers = (settings.workers||[]);
+  const adminsWithPins = workers.filter(w=>w && w.isAdmin && String(w.pin||"").trim());
+  if(adminsWithPins.length){
+    const pin = prompt("Enter ADMIN PIN to disable Worker mode");
+    if(pin === null) return false;
+    const ok = adminsWithPins.some(a=>String(a.pin||"").trim() === String(pin).trim());
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  // Fallback: if no admin PIN is set, allow current worker PIN (if present) so the device is not bricked.
+  const cw = currentWorker();
+  if(cw && String(cw.pin||"").trim()){
+    const pin = prompt(`Enter PIN for ${cw.name || "current worker"} to disable Worker mode`);
+    if(pin === null) return false;
+    const ok = String(cw.pin||"").trim() === String(pin).trim();
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  alert("No Admin PIN is set. Set an Admin PIN in Settings → Worker profiles before Worker mode can be disabled.");
+  return false;
+}
+
+function verifyWorkerModeDeactivationPin(){
+  // Require an Admin PIN (preferred) to disable Worker mode. This prevents a restricted worker
+  // from simply turning Worker mode off and gaining full access.
+  ensureWorkerSettings();
+  const workers = (settings.workers||[]);
+  const adminsWithPins = workers.filter(w=>w && w.isAdmin && String(w.pin||"").trim());
+  if(adminsWithPins.length){
+    const pin = prompt("Enter ADMIN PIN to disable Worker mode");
+    if(pin === null) return false;
+    const ok = adminsWithPins.some(a=>String(a.pin||"").trim() === String(pin).trim());
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  // Fallback: if no admin PIN is set, allow current worker PIN (if present) so the device is not bricked.
+  const cw = currentWorker();
+  if(cw && String(cw.pin||"").trim()){
+    const pin = prompt(`Enter PIN for  to disable Worker mode`);
+    if(pin === null) return false;
+    const ok = String(cw.pin||"").trim() === String(pin).trim();
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  alert("No Admin PIN is set. Set an Admin PIN in Settings → Worker profiles before Worker mode can be disabled.");
+  return false;
+}
+
+
+function verifyWorkerModeDeactivationPin(){
+  // Require an Admin PIN (preferred) to disable Worker mode. This prevents a restricted worker
+  // from simply turning Worker mode off and gaining full access.
+  ensureWorkerSettings();
+  const workers = (settings.workers||[]);
+  const adminsWithPins = workers.filter(w=>w && w.isAdmin && String(w.pin||"").trim());
+  if(adminsWithPins.length){
+    const pin = prompt("Enter ADMIN PIN to disable Worker mode");
+    if(pin === null) return false;
+    const ok = adminsWithPins.some(a=>String(a.pin||"").trim() === String(pin).trim());
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  // Fallback: if no admin PIN is set, allow current worker PIN (if present) so the device is not bricked.
+  const cw = currentWorker();
+  if(cw && String(cw.pin||"").trim()){
+    const pin = prompt(`Enter PIN for ${cw.name || "current worker"} to disable Worker mode`);
+    if(pin === null) return false;
+    const ok = String(cw.pin||"").trim() === String(pin).trim();
+    if(!ok) alert("Incorrect PIN.");
+    return ok;
+  }
+  alert("No Admin PIN is set. Set an Admin PIN in Settings → Worker profiles before Worker mode can be disabled.");
+  return false;
+}
+
 function updateNavVisibility(){
   // Footer nav buttons
   const footerButtons = document.querySelectorAll('.footerbar .nav .btn[data-nav]');
@@ -1548,6 +1654,13 @@ function bindWorkerSettingsUI(){
   const add = document.getElementById("wm_add");
   if(en) en.onchange = ()=>{
     settings.workerMode = settings.workerMode || { enabled:false, currentWorkerId:"", requirePin:false };
+    const wasEnabled = !!settings.workerMode.enabled;
+    if(wasEnabled && !en.checked){
+      if(!verifyWorkerModeDeactivationPin()){
+        en.checked = true;
+        return;
+      }
+    }
     settings.workerMode.enabled = !!en.checked;
     // If turning on, ensure admin exists
     if(settings.workerMode.enabled){

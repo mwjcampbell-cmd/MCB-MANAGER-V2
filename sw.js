@@ -1,4 +1,4 @@
-const CACHE="mcb-cache-v15-20260122232949";
+const CACHE="mcb-cache-v15-20260123102300";
 const ASSETS = [
   "./",
   "./index.html",
