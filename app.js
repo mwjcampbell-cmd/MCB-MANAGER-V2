@@ -1211,9 +1211,31 @@ let settings = loadSettings();
 
 const MODULE_KEYS = ["pipeline","projects","tasks","diary","reports","hs","equipment","fleet","settings"];
 
+const PROJECT_TABS = [
+  ["overview","Overview"],
+  ["map","Live Map"],
+  ["tasks","Tasks"],
+  ["diary","Diary"],
+  ["programme","Programme"],
+  ["variations","Variations"],
+  ["subbies","Subbies"],
+  ["deliveries","Deliveries"],
+  ["inspections","Inspections"],
+  ["reports","Reports"],
+];
+
+function _defaultProjectTabPermsAll(){
+  const o = {};
+  for(const [k] of PROJECT_TABS) o[k] = true;
+  return o;
+}
+
+
 function _defaultPermsAll(){
   const perms = {};
   for(const k of MODULE_KEYS) perms[k] = { view:true, edit:true };
+  // Per-project tab access (used inside Project Detail)
+  perms.projectTabs = _defaultProjectTabPermsAll();
   return perms;
 }
 function ensureWorkerSettings(){
@@ -1238,6 +1260,11 @@ function ensureWorkerSettings(){
       if(!nw.perms[k]) nw.perms[k] = { view:true, edit:true };
       if(typeof nw.perms[k].view!=="boolean") nw.perms[k].view = true;
       if(typeof nw.perms[k].edit!=="boolean") nw.perms[k].edit = true;
+    }
+    // Project tab restrictions (only used when inside a project)
+    if(!nw.perms.projectTabs || typeof nw.perms.projectTabs!=="object") nw.perms.projectTabs = _defaultProjectTabPermsAll();
+    for(const [tk] of PROJECT_TABS){
+      if(typeof nw.perms.projectTabs[tk] !== "boolean") nw.perms.projectTabs[tk] = true;
     }
     return nw;
   }).filter(Boolean);
@@ -1670,6 +1697,21 @@ function openWorkerEditModal(worker){
           <span class="sub">Equipment: location-only (can only update assigned site / location note)</span>
         </label>
       </div>
+      <div class="card" style="margin-top:12px">
+  <div class="h">Project tabs</div>
+  <div class="sub">Choose which tabs this worker can access inside a project.</div>
+  <div style="margin-top:10px">
+    ${PROJECT_TABS.map(([k,label])=>{
+      const ck = (w.perms && w.perms.projectTabs && w.perms.projectTabs[k]!==false) ? "checked" : "";
+      return `<label class="row" style="gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.06)">
+        <input type="checkbox" data-ptab="${k}" ${ck} ${w.isAdmin ? "disabled":""}/>
+        <span class="sub">${label}</span>
+      </label>`;
+    }).join("")}
+  </div>
+</div>
+
+
       <div style="margin-top:8px">${rows}</div>
     </div>
 
@@ -1688,6 +1730,10 @@ function openWorkerEditModal(worker){
     });
     const locCb = document.getElementById("wm_equipLocOnly");
     if(locCb){ locCb.disabled = disabled; if(disabled) locCb.checked = false; }
+    document.querySelectorAll('[data-ptab]').forEach(cb=>{
+      cb.disabled = disabled;
+      if(disabled) cb.checked = true;
+    });
 
   };
   if(isAdminEl) isAdminEl.onchange = refreshPermsDisabled;
@@ -1718,6 +1764,17 @@ function openWorkerEditModal(worker){
         if(!nw.perms[k].view) nw.perms[k].edit = false;
       }
     }
+    // Project tab restrictions
+    nw.perms.projectTabs = nw.perms.projectTabs || _defaultProjectTabPermsAll();
+    if(!isAdmin){
+      PROJECT_TABS.forEach(([k])=>{
+        const cb = document.querySelector(`[data-ptab="${k}"]`);
+        if(cb) nw.perms.projectTabs[k] = !!cb.checked;
+      });
+    }else{
+      nw.perms.projectTabs = _defaultProjectTabPermsAll();
+    }
+
 
     // Equipment: location-only override
     const _locOnlyEl = document.getElementById("wm_equipLocOnly");
@@ -3233,19 +3290,29 @@ function renderProjectDetail(app, params){
   if(!p){ navTo("projects"); return; }
   setHeader(p.name || "Project");
 
-  const tab = params.tab || "overview";
-  const tabs = [
-    ["overview","Overview"],
-    ["map","Live Map"],
-    ["tasks","Tasks"],
-    ["diary","Diary"],
-    ["programme","Programme"],
-    ["variations","Variations"],
-    ["subbies","Subbies"],
-    ["deliveries","Deliveries"],
-    ["inspections","Inspections"],
-    ["reports","Reports"]
-  ];
+let tab = params.tab || "overview";
+let tabs = PROJECT_TABS.slice();
+
+// Apply per-worker project tab restrictions (Worker mode only)
+const w = workerModeEnabled() ? currentWorker() : null;
+if(w && !w.isAdmin){
+  const pt = (w.perms && w.perms.projectTabs) ? w.perms.projectTabs : null;
+  if(pt){
+    tabs = tabs.filter(([k])=> pt[k] !== false);
+  }
+}
+
+// If the selected tab is not allowed, redirect to the first allowed tab.
+const allowedKeys = new Set(tabs.map(([k])=>k));
+if(!allowedKeys.has(tab)){
+  if(tabs.length){
+    navTo("project", { id:p.id, tab: tabs[0][0] });
+    return;
+  }else{
+    app.innerHTML = `<div class="card"><h2>Access restricted</h2><div class="sub">This profile has no project tabs enabled.</div></div>`;
+    return;
+  }
+}
   app.innerHTML = `
     <div class="card">
       <div class="row space">
