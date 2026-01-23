@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260123113010";
+const BUILD_ID = "mcb-build-20260124000001";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -3414,6 +3414,42 @@ function assignEquipmentModal(projectId){
     </div>`;
 }
 
+
+function bindAssignEquipmentModal(projectId){
+  // Bind assign/unassign inside the modal
+  const host = document.getElementById("modal");
+  if(!host) return;
+
+  // Toggle assign for each item
+  host.querySelectorAll("[data-assign-eq-item]").forEach(btn=>{
+    btn.onclick = ()=>{
+      const eqId = btn.getAttribute("data-assign-eq-item");
+      const pid = btn.getAttribute("data-project") || projectId;
+      const e = equipmentById(eqId);
+      if(!e) return;
+
+      // In worker mode with location-only restriction, assignment is still a "location" change (allowed).
+      const next = { ...e };
+      const already = String(next.projectId||"") === String(pid);
+      next.projectId = already ? "" : String(pid);
+      // keep locationText as-is; users can adjust location note separately
+      upsertEquipment(next);
+
+      // Refresh modal + overview UI
+      openModal(assignEquipmentModal(pid));
+      bindAssignEquipmentModal(pid);
+
+      try{
+        const r = parseRoute();
+        if(r.path === "project" && String(r.params?.id||"") === String(pid) && String(r.params?.tab||"overview")==="overview"){
+          render();
+        }
+      }catch(e){}
+    };
+  });
+}
+
+
 function projectOverview(p){
   const openTasks = alive(state.tasks).filter(t=>t.projectId===p.id && t.status!=="Done" && isAlive(t)).length;
   const diaryCount = alive(state.diary).filter(d=>d.projectId===p.id && isAlive(d)).length;
@@ -3483,6 +3519,22 @@ function bindProjectTabEvents(p, tab){
     $("#quickTask").onclick = ()=> openTaskForm({ projectId:p.id });
     $("#quickDiary").onclick = ()=> openDiaryForm({ projectId:p.id });
     $("#quickVar").onclick = ()=> openVariationForm({ projectId:p.id });
+
+    // Equipment assign/remove on project overview
+    $$("#tabContent [data-assign-equipment]").forEach(b=> b.onclick = ()=>{
+      const pid = b.getAttribute("data-assign-equipment") || p.id;
+      openModal(assignEquipmentModal(pid));
+      bindAssignEquipmentModal(pid);
+    });
+    $$("#tabContent [data-unassign-equipment]").forEach(b=> b.onclick = ()=>{
+      const eqId = b.getAttribute("data-unassign-equipment");
+      if(!eqId) return;
+      const e = equipmentById(eqId);
+      if(!e) return;
+      const next = { ...e, projectId:"" };
+      upsertEquipment(next);
+      render();
+    });
   }
   if(tab==="map"){
     $("#copyAddr") && ($("#copyAddr").onclick = async ()=>{
