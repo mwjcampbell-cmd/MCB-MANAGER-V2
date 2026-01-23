@@ -1030,7 +1030,7 @@ const CANON_LIST_KEYS = [
   "projects","tasks","diary","variations","subbies","deliveries","leads","inspections",
   "programmeTasks","programmeHistoryStats",
   "equipment","equipmentLogs","fleet","fleetLogs","activityLog",
-  "hsProfiles","hsInductions","hsHazards","hsToolboxes","hsIncidents
+  "hsProfiles","hsInductions","hsHazards","hsToolboxes","hsIncidents"
 ];
 
 // Ensure every record has a stable id and lifecycle fields.
