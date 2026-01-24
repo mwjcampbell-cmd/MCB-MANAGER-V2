@@ -1,6 +1,6 @@
 
 
-const BUILD_ID = "mcb-build-20260124094500";
+const BUILD_ID = "mcb-build-20260124-1135";
 
 try{
   const prev = localStorage.getItem("mcb_build_id") || "";
@@ -4476,6 +4476,7 @@ function renderDiaryDetail(d){
         <div class="fwSection">
           <div class="fwSectionTitle">Details</div>
           <div class="fwKV">
+            ${kv("Entered by", d.createdByName || "—")}
             ${kv("Weather", d.weather || "—")}
             ${kv("Crew", d.crew || "—")}
             ${kv("Notes", (d.notes || d.summary) || "—")}
@@ -7563,6 +7564,8 @@ function renderDiaryDetailPane(d){
     ["Crew", crew],
     ["Weather", weather],
     ["Photos taken", photosTaken ? "Yes" : "No"],
+    ["Entered by", enteredBy],
+    ["Updated by", updatedBy],
     ["Created", created],
     ["Updated", updated]
   ].filter(x=>x[1]);
